@@ -9,17 +9,19 @@ CORE-V-Wally (cvw) is a configurable, 5-stage pipelined RISC-V processor written
 ## This fork: the CDAWG core
 
 This fork adds an out-of-order RV64 core in `cdawg/`. The rest of this file describes CORE-V-Wally, which it sits beside. For work on
-CDAWG, read `cdawg/README.md` (build and test) and `cdawg/SPEC.md` (status and order of work).
+CDAWG, read `cdawg/CLAUDE.md` first (commands, file map, conventions), then `cdawg/README.md` (design) and `cdawg/SPEC.md` (status and
+order of work). Quick check: `make -C cdawg lint smoke`.
 
 **Local or cloud session:** on macOS, use `source cdawg-env.sh` in place of `setup.sh`. A cloud (Linux) session has to install its
 own tools and submodules first. See `cdawg/SESSIONS.md` for both, and for the Linux boot.
 
 Rules for CDAWG work, in any session:
-- Push to `origin cdawg-ooo` as each step passes its tests. Ask before updating `main`. Never push to OpenHW's repository.
+- Work on `main` and push it to `origin main` as each step passes its tests (`cdawg-ooo` is no longer used). Name the remote and branch
+  in every push. Never push to `upstream`, which is OpenHW's repository.
 - Commit with the owner's GitHub no-reply address, never a personal one.
 - Measure the stall breakdown (`+stats`) before and after a performance change, and do not widen a stage that the one before it
   cannot feed.
-- Use one session at a time on `cdawg-ooo`, and pull before starting.
+- Use one session at a time on `main`, and pull before starting.
 
 ## Environment Setup
 
