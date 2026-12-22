@@ -3,6 +3,7 @@
 # A change that should not affect timing must print no difference.  UPDATE=1 records new numbers, for a change that should.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
+[ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 B=${1:-build/Vcdawg_top} S=${2:-build-small/Vcdawg_top}; T=$(mktemp -d); R=$(cd .. && pwd)
 A="rv64imac_zicsr_zba_zbb_zbc_zbs"; CC="riscv64-unknown-elf-gcc -mcmodel=medany -nostdlib -ffreestanding -Wl,-N,--no-warn-rwx-segments -T bench/link.ld"
 WALLY=$R make -s -C ../benchmarks/coremark XLEN=64 ARCH=$A ABI=lp64 ITERATIONS=2 > "$T/cm.log" 2>&1 && cp "../benchmarks/coremark/build/rv64gc-$A/coremark.elf" "$T/coremark.elf" || { echo "CoreMark does not build:"; tail -3 "$T/cm.log"; exit 1; }

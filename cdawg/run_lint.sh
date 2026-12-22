@@ -3,6 +3,7 @@
 # Prints FILE:LINE for every warning that is not in docs/lint_known.txt and fails if there is one.  With a file, its own come first.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
+[ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 make -s print-lint > "$T/args" || exit 1
 for t in "" +define+CDAWG_SMALL; do

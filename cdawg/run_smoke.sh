@@ -2,6 +2,7 @@
 # A quick check of the big core: a sample of the architecture tests and a few random programs.  usage: [SIM=..] run_smoke.sh
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
+[ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 export SIM=${SIM:-build/Vcdawg_top}
 E=../addins/riscv-arch-test/work/cdawg/elfs; T=$(mktemp -d); rc=0
 { for s in I M F D Interrupts; do find $E/*/$s -name '*.elf' 2>/dev/null; done | sort | awk 'NR % 5 == 1'

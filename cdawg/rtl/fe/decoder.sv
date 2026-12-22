@@ -16,7 +16,7 @@ module decoder import ooo_pkg::*; (
   wire [31:0] immB = {{20{i[31]}}, i[7], i[30:25], i[11:8], 1'b0};
   wire [31:0] immU = {i[31:12], 12'b0};
   logic bad, r1, r2, r3, rd, f1, f2, fd, fpill;
-  fpillegal fpl(.i, .fs, .frm, .ill(fpill));
+  fp_illegal fpl(.i, .fs, .frm, .ill(fpill));
 
   function automatic logic lnk(input logic [4:0] r); return r == 5'd1 || r == 5'd5; endfunction
 

@@ -3,6 +3,7 @@
 # programs on both, and the cycle counts.  usage: [SEED=n] run_regress.sh        Use a new SEED to test new random programs.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
+[ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 s=${SEED:-1}; T=$(mktemp -d)
 # copies, so that a rebuild during the run cannot change what is being tested
 cp build/Vcdawg_top "$T/big" && cp build-small/Vcdawg_top "$T/small" || exit 1

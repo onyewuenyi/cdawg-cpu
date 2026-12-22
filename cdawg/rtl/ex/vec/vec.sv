@@ -290,8 +290,8 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
     if (fc2i || fi2c) fi[21:20] = {1'b1, !vs1[0]};
   end
   wire fdstart = go && run && st == V_RUN && !over && fpu && act && fdv;
-  fpipe fp(.clk, .rst, .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fy), .fl(fl1));
-  fdivpipe fd(.clk, .rst, .start(fdstart), .kill(1'b0), .frm, .instr(fi), .a(fa), .b(fb), .busy(), .done(fd_done), .y(fy2), .fl(fl2));
+  fp_arith_pipe fp(.clk, .rst, .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fy), .fl(fl1));
+  fp_divsqrt_pipe fd(.clk, .rst, .start(fdstart), .kill(1'b0), .frm, .instr(fi), .a(fa), .b(fb), .busy(), .done(fd_done), .y(fy2), .fl(fl2));
   vfest est(.x(a), .e(sew), .sq(!vs1[0]), .frm, .y(fye), .fl(fle));
   always_comb begin
     fres = fdv ? fy2 : fest ? fye : fy; ffe = fdv ? fl2 : fest ? fle : fl1;

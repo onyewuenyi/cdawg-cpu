@@ -515,12 +515,12 @@ module core import ooo_pkg::*; import cvw::*; (
     end
   end
   for (genvar p = 0; p < NFP; p++) begin : fps
-    fpipe fp(.clk, .rst, .frm, .instr(rf[p].instr), .a(fx_a[p]), .b(fx_b[p]), .c(fx_c[p]), .y(f4_y[p]), .fl(f4_fl[p]));
+    fp_arith_pipe fp(.clk, .rst, .frm, .instr(rf[p].instr), .a(fx_a[p]), .b(fx_b[p]), .c(fx_c[p]), .y(f4_y[p]), .fl(f4_fl[p]));
   end
   uop_t  fdivu; xlen_t fdiv_y; logic [4:0] fdiv_fl; logic fdiv_busy, fdiv_done, fdiv_kill;
   assign fdiv_kill = cf || (kill.valid && younger(fdivu.rob, kill.rob));
   assign fdiv_ok = !fdiv_busy && !rf_v[NFP] && !fx_v[NFP];
-  fdivpipe fdiv(.clk, .rst, .start(fx_v[NFP] && !dead(fx[NFP].rob)), .kill(fdiv_kill && fdiv_busy), .frm, .instr(fx[NFP].instr),
+  fp_divsqrt_pipe fdiv(.clk, .rst, .start(fx_v[NFP] && !dead(fx[NFP].rob)), .kill(fdiv_kill && fdiv_busy), .frm, .instr(fx[NFP].instr),
                 .a(fx_a[NFP]), .b(fx_b[NFP]), .busy(fdiv_busy), .done(fdiv_done), .y(fdiv_y), .fl(fdiv_fl));
   always_ff @(posedge clk) if (fx_v[NFP]) fdivu <= fx[NFP];
 
@@ -978,11 +978,4 @@ module core import ooo_pkg::*; import cvw::*; (
   assign ev[13] = |dw_busy;                                                       // data page walk under way
   assign ev[14] = head_v && !rdone_a[hi] && hu.fu == FU_LD;                      // the oldest instruction is a load without its data
   assign ev[15] = yst == Y_EX && hop == S_VEC;                                   // a vector instruction runs one element at a time
-endmodule
-
-// Compressed-instruction expansion, reusing Wally's decompressor
-module rvcexp import cvw::*; (input logic [31:0] i, output logic [31:0] o, output logic ill);
-  `include "config.vh"
-  `include "parameter-defs.vh"
-  decompress #(P) d(.InstrRawD(i), .InstrD(o), .IllegalCompInstrD(ill));
 endmodule
