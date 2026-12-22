@@ -111,7 +111,12 @@ the large differences mean anything):
 | Micro-op cache (one cycle less refill) | 1.3% | 5.3% | 0.8% | 0.6% | 2.3% | 4.4% |
 | Value prediction, last value or stride | 0.0% | 0.5% | 0.3% | 0.0% | 0.7% | 0.1% |
 
-- Two taken branches per cycle is the one worth building next.
+- Two taken branches per cycle was the one worth building. Built, it is worth 14% on the interpreter (89,968 to 77,188 cycles), where 45% of
+  fetches now follow two, and under 0.5% on sort, sieve, string scan and CoreMark. The estimates for those were too high: the sieve's loop
+  spans two blocks, so one cycle already fetched all of it, and fetch was not what limited the others. The table that guesses the
+  second block is right 97% of the time on the interpreter; a wrong guess wastes half a fetch and is never a misprediction.
+  Scalar int8 prefill got 2% slower and scalar int8 decode 1% faster. A table of 512 entries instead of 2,048 does as well to within 0.4%, but these
+  programs are small.
 - Memory renaming would save 29% on CoreMark with perfect guesses, and nothing with a predictor that expects the same store distance
   as before: the loads that matter walk a list that was just reversed, so the distance changes every time.
 - 8-wide, the micro-op cache and value prediction are not justified by these programs. SMT was not modelled; core tiers are preferred.
@@ -135,16 +140,16 @@ limits the program. Big core, cycles:
 
 | Kernel | Scalar | Vector | Vector x4 | Limited by (best vector version, else scalar) |
 |---|---|---|---|---|
-| Prefill, int8 | 449,054 | 223,839 | 55,394; 21,693 with dot product | dependencies or execution units; with dot product, branch prediction: 12 multiply-adds per cycle |
+| Prefill, int8 | 458,099 | 223,839 | 55,394; 21,693 with dot product | dependencies or execution units; with dot product, branch prediction: 12 multiply-adds per cycle |
 | Prefill, fp16 | 117,705 | 32,763 | 14,863 | vector registers, held while the sums are added in order |
 | Prefill, fp32, four tokens at once | 245,378 | - | 51,833 | dependencies or execution units: 5.1 multiply-adds per cycle, 8 possible |
-| Decode, int8, 768 KiB | 1,350,989 | 765,621 | 258,587; 107,946 with dot product | dependencies or execution units |
+| Decode, int8, 768 KiB | 1,338,631 | 764,857 | 258,587; 107,946 with dot product | dependencies or execution units |
 | Decode, fp32, 768 KiB | 749,053 | 221,413 | 114,777 | dependencies or execution units; memory bus 32% busy |
 | Attention over KV cache | 513,117 | 154,330 | 119,298 | dependencies or execution units |
 | Embedding lookup | 453,758 | 143,361 | 143,092 | memory latency; 3 reads in flight, 32 possible |
 | Embedding lookup, 4K pages | 533,319 | 170,018 | 169,806 | memory latency; a page walk is under way 47% of the time |
 | Tokenizer | 265,204 | - | - | branch prediction: 69% of slots |
-| Graph search | 1,989,434 | - | - | memory latency, then branch prediction |
+| Graph search | 1,990,363 | - | - | memory latency, then branch prediction |
 
 The first items below were built from an earlier version of this table. What each bought:
 
@@ -171,7 +176,7 @@ resources and heterogeneous cores. Ranked by what was measured here:
 | fp16 and widening FP in the vector pipes | vector code was 2.3 to 2.8 times slower than scalar | done |
 | int8 dot product (four multiplies per lane), second vector FP pipe | decode and prefill waited on arithmetic, not memory | done |
 | Several page walks at once | 4K pages cost embedding lookup 30%, now 19% | done |
-| Two taken branches per cycle | estimate above: interpreter 20%, sieve 8%; does nothing for the tokenizer, which mispredicts | fourth |
+| Two taken branches per cycle | interpreter 14% faster, others under 0.5%; nothing for the tokenizer, which mispredicts | done |
 | Tokenizer and graph mispredictions | 69% and 41% of slots | study per branch first |
 | Matrix engine | int8 is far from what the vector pipes could do | after the dot product; needs a stable specification |
 | Adaptive prefetch, cache bypass, replacement | nothing here is limited by bandwidth or pollution | wait for a program that shows it |
@@ -191,13 +196,13 @@ physical registers instead of 512, and schedulers, queues and predictor tables a
 
 | Cycles | Big | Small |
 |---|---|---|
-| CoreMark | 142,425 | 196,082 |
-| Sort | 189,493 | 209,304 |
-| Tree search | 152,152 | 154,120 |
-| Interpreter | 89,968 | 93,996 |
-| Sieve | 100,716 | 129,278 |
+| CoreMark | 142,151 | 196,082 |
+| Sort | 188,817 | 209,304 |
+| Tree search | 152,159 | 154,120 |
+| Interpreter | 77,188 | 93,996 |
+| Sieve | 100,255 | 129,278 |
 | Matrix multiply | 36,125 | 65,424 |
-| String scan | 204,307 | 285,375 |
+| String scan | 203,431 | 285,375 |
 
 Area, energy and clock speed have not been measured for either.
 
@@ -217,8 +222,8 @@ Area, energy and clock speed have not been measured for either.
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. Two taken branches per cycle, then more fusion (pairs with the same destination, compare-branch). (Move elimination, load-address
-   fusion, concurrent page walks and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
+2. More fusion (pairs with the same destination, compare-branch), and a study of which branches mispredict. (Move elimination, load-address
+   fusion, two taken branches per cycle and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
 5. Cache hierarchy, then coherence for 4 cores.

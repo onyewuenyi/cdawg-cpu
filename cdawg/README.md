@@ -18,7 +18,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 
 | | |
 |---|---|
-| Fetch | up to 64 bytes/cycle (any two consecutive 32-byte blocks of a page), 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
+| Fetch | two 32-byte blocks of a page per cycle: consecutive ones, or a block and the target of the taken branch that ends it; 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
 | Prediction | 4 branches per 32-byte block: 4K-entry BTB, 6-table TAGE on a 200-bit path history, 2-table history-based indirect-jump predictor, 32-entry return stack |
 | Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery); register moves and zeroing are done here, without a scheduler entry |
 | Window | 256-entry reorder buffer, 128 loads, 64 stores, 8-wide commit |
@@ -48,7 +48,7 @@ Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md).
     bench/run_vec.sh             # six loops, scalar against vector
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan
-    bench/run_ai.sh              # prefill, decode, attention, embedding lookup, tokenizer, graph search, and what limits each (about 75 s)
+    bench/run_ai.sh              # prefill, decode, attention, embedding lookup, tokenizer, graph search, and what limits each (about 2 minutes)
     build/Vcdawg_top [+stats] [+trace=N] [+lat=N] [+nopf] [+nocheck] prog.elf
 
 To rebuild the architecture tests after changing the ISA, edit `MISSING` in `make_act_config.py`, run it, then in
@@ -87,7 +87,9 @@ standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. Th
   The load cycle does translation, tag match, store-queue search and data selection together, so it is probably longer.
   Loads that absorb an add make the address adder take three inputs, one of them shifted.
   Several paths are written for clarity, not frequency: next-fetch selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
-- Fetch follows one taken branch per cycle, so code with a taken branch every few instructions does not fill the pipeline.
+- Fetch follows two taken branches per cycle only if the first one stays in its 4 KiB page and the two blocks are in different cache banks
+  (or are the same block). The small core follows one. The second branch needs a second read port on the I-cache tags and on the
+  predictor tables, or copies of them; that cost has not been measured.
 - The uncommon vector instructions in the table above are slow, and block later vector instructions while they run.
 - A vector access that faults, or that touches a device, is run again one element at a time, so its trap is exact.
 - Vector elements that a program marks as agnostic are filled with ones, as the standard allows. Sail keeps their old value; the

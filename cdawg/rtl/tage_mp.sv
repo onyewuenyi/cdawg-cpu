@@ -8,7 +8,9 @@ module tage_mp import ooo_pkg::*; (
   input  logic             clk, rst,
   input  logic [63:0]      rpc,                // block to predict next cycle
   input  hist_t            rhist,
-  output logic [1:0][NS-1:0] pred,           // [1]: the block after rpc
+  input  logic [63:0]      rpc2,               // and the block after it
+  input  hist_t            rhist2,
+  output logic [1:0][NS-1:0] pred,           // [1]: for rpc2
   input  logic             uv,                 // train one branch
   input  logic [63:0]      upc,
   input  hist_t            uhist,
@@ -39,7 +41,8 @@ module tage_mp import ooo_pkg::*; (
 
   logic [E-1:0]   tab [NT][NS << IDX];
   logic [1:0]     base [NS << BIDX];
-  // consecutive blocks differ in the lowest index bit, which mixes in only the history they share, so two single-ported banks can serve both
+  // Consecutive blocks differ in the lowest index bit, which mixes in only the history they share, so two single-ported banks can serve
+  // both.  Following two taken branches per cycle needs a second read port or a second copy.
   logic [IDX-1:0] ri [2][NT], ui [NT];
   logic [TAG-1:0] rt [2][NT], ut [NT];
   logic [BIDX-1:0] rb [2];
@@ -48,8 +51,8 @@ module tage_mp import ooo_pkg::*; (
 
   always_ff @(posedge clk) begin
     for (int k = 0; k < 2; k++) begin
-      for (int t = 0; t < NT; t++) begin ri[k][t] <= fidx(rpc + 64'(k << 5), rhist, t); rt[k][t] <= ftag(rpc + 64'(k << 5), rhist, t); end
-      rb[k] <= rpc[5 +: BIDX] + BIDX'(k);
+      for (int t = 0; t < NT; t++) begin ri[k][t] <= fidx(k == 0 ? rpc : rpc2, k == 0 ? rhist : rhist2, t); rt[k][t] <= ftag(k == 0 ? rpc : rpc2, k == 0 ? rhist : rhist2, t); end
+      rb[k] <= k == 0 ? rpc[5 +: BIDX] : rpc2[5 +: BIDX];
     end
   end
   always_comb

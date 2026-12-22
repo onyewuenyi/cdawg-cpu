@@ -6,6 +6,10 @@ module ittage import ooo_pkg::*; (
   input  hist_t       hist,
   output logic        hit,
   output logic [47:0] tgt,
+  input  logic [63:0] pc2,                     // and the block after it
+  input  hist_t       hist2,
+  output logic        hit2,
+  output logic [47:0] tgt2,
   input  logic        uv, umisp,
   input  logic [63:0] upc,
   input  hist_t       uhist,
@@ -31,6 +35,15 @@ module ittage import ooo_pkg::*; (
   wire y0 = x0.v && x0.tag == u0[17:9], y1 = x1.v && x1.tag == u1[17:9];
   assign hit = h0 | h1;
   assign tgt = h1 ? e1.tgt : e0.tgt;
+  if (NXL != 0) begin : two
+    logic [17:0] j0, j1; ent_t d0, d1;
+    always_ff @(posedge clk) begin j0 <= key(pc2, hist2, L0); j1 <= key(pc2, hist2, L1); end
+    assign d0 = t0[j0[IDX-1:0]]; assign d1 = t1[j1[IDX-1:0]];
+    wire g0 = d0.v && d0.tag == j0[17:9], g1 = d1.v && d1.tag == j1[17:9];
+    assign hit2 = g0 | g1; assign tgt2 = g1 ? d1.tgt : d0.tgt;
+  end else begin : one
+    assign hit2 = 0; assign tgt2 = '0;
+  end
   function automatic ent_t learn(input ent_t e, input logic [47:0] g);
     learn = e;
     if (e.tgt == g) begin if (e.conf != 3) learn.conf = e.conf + 1; end

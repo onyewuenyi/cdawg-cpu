@@ -32,6 +32,7 @@ package ooo_pkg;
   localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
   localparam int NDTLB  = 32;          // first-level data TLB
   localparam int NVFP   = 1;
+  localparam int NXL    = 0;           // log2 entries of the table that lets fetch follow two taken branches per cycle; 0: none
   localparam int NDW    = 1;           // data-side page walks at once
   localparam int MSL    = 4;           // log2 L1D misses outstanding
 `else
@@ -53,6 +54,7 @@ package ooo_pkg;
   localparam int NDTLB  = 64;
   localparam int NVFP   = 2;
   localparam int NDW    = 4;
+  localparam int NXL    = 11;
   localparam int MSL    = 5;
 `endif
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
