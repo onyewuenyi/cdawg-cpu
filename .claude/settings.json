@@ -27,7 +27,7 @@
       "Edit(/addins/**)",
       "Edit(/config/deriv/**)",
       "Edit(/cdawg/build/**)",
-      "Edit(/cdawg/build-small/**)",
+      "Edit(/cdawg/build-*/**)",
       "Edit(/cdawg/act/**)",
       "Bash(git push upstream *)",
       "Bash(git push * upstream *)"

@@ -1,6 +1,8 @@
 # Build the CDAWG core simulator:  source ../cdawg-env.sh && make
 # TIER=small builds the 3-wide version into build-small
-# CHECK=1 adds a consistency check of the register free list
+# GATING=1 switches on clock gating and operand isolation; ASIC=1 as well builds the gates as latch and AND instead of clock enables
+# CHECK=1 adds assertions, a consistency check of the register free list, random data in idle gated registers, and gating counts
+# each combination has a folder of its own, such as build-small-gated-check
 # lint, smoke, regress, cycles: checks, quickest first (see CLAUDE.md)
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 ROOT := $(abspath ..)
@@ -13,17 +15,18 @@ export PATH  := $(ROOT)/.toolchain/bin:$(ROOT)/bin:$(PATH)
 endif
 all:
 # packages first; every other file under rtl is found by itself
-RTL  := $(ROOT)/src/cvw.sv $(ROOT)/src/ifu/decompress.sv $(ROOT)/src/generic/mux.sv rtl/common/ooo_pkg.sv rtl/common/vpipe_pkg.sv \
-        $(sort $(wildcard rtl/fe/*.sv rtl/ooo/*.sv rtl/ex/*/*.sv rtl/mem/*.sv rtl/l2/*.sv)) rtl/cdawg_top.sv
+PKGS := rtl/common/ooo_pkg.sv rtl/common/vpipe_pkg.sv
+RTL  := $(ROOT)/src/cvw.sv $(ROOT)/src/ifu/decompress.sv $(ROOT)/src/generic/mux.sv $(PKGS) \
+        $(sort $(filter-out $(PKGS),$(wildcard rtl/common/*.sv)) $(wildcard rtl/fe/*.sv rtl/ooo/*.sv rtl/ex/*/*.sv rtl/mem/*.sv rtl/l2/*.sv)) rtl/cdawg_top.sv
 # Wally modules the floating-point pipes use, found by name
 LIBS := -y $(ROOT)/src/ieu/aes $(addprefix -y $(ROOT)/src/,fpu fpu/fma fpu/postproc fpu/fdivsqrt generic generic/flop)
 SF   := $(ROOT)/addins/berkeley-softfloat-3
 SFB  := $(abspath build)/softfloat
-B    := $(if $(filter small,$(TIER)),build-small,build)
-TDEF := $(if $(filter small,$(TIER)),+define+CDAWG_SMALL -CFLAGS -DDW=3,-CFLAGS -DDW=6)$(if $(CHECK), +define+CDAWG_CHECK)
+B    := build$(if $(filter small,$(TIER)),-small)$(if $(GATING),-gated)$(if $(ASIC),-asic)$(if $(CHECK),-check)
+TDEF := $(if $(filter small,$(TIER)),+define+CDAWG_SMALL -CFLAGS -DDW=3,-CFLAGS -DDW=6)$(if $(GATING), +define+CDAWG_GATING)$(if $(ASIC), +define+CDAWG_ASIC) $(if $(CHECK),+define+CDAWG_CHECK --assert,--noassert)
 # what lint and the build have in common
 DESIGN := -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-LATCH -Irtl/fe -I$(ROOT)/config/shared -I$(ROOT)/config/rv64gc --top-module cdawg_top $(LIBS)
-VFLAGS := --cc --exe --build -j $(or $(BJ),10) -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal $(DESIGN) -CFLAGS "-O2 -std=c++17 -Wno-format -I$(SF)/source/include" -LDFLAGS $(SFB)/softfloat.a
+VFLAGS := --cc --exe --build -j $(or $(BJ),10) -O3 --x-assign fast --x-initial fast -Wno-fatal $(DESIGN) -CFLAGS "-O2 -std=c++17 -Wno-format -I$(SF)/source/include" -LDFLAGS $(SFB)/softfloat.a
 all: $(B)/Vcdawg_top
 $(B)/Vcdawg_top: $(RTL) rtl/fe/vfields.svh tb/main.cpp tb/iss.h tb/fpmodel.h Makefile $(SFB)/softfloat.a $(wildcard $(ROOT)/src/fpu/*.sv $(ROOT)/src/fpu/*/*.sv)
 	verilator $(VFLAGS) $(TDEF) --Mdir $(B) $(RTL) tb/main.cpp
@@ -42,8 +45,17 @@ regress: lint all small
 	./run_regress.sh
 cycles: all small
 	./run_cycles.sh
+# clock gating against no gating
+gating: all small
+	$(MAKE) GATING=1
+	$(MAKE) GATING=1 TIER=small
+	$(MAKE) GATING=1 ASIC=1 CHECK=1
+	$(MAKE) GATING=1 ASIC=1 CHECK=1 TIER=small
+	$(MAKE) GATING=1 CHECK=1
+	$(MAKE) GATING=1 TIER=small CHECK=1
+	./run_gating.sh
 print-lint:
 	@echo $(DESIGN) $(RTL)
 clean:
-	rm -rf build build-small
-.PHONY: all small lint smoke regress cycles print-lint clean
+	rm -rf build build-small build-gated build-gated-asic-check build-gated-check build-small-gated build-small-gated-asic-check build-small-gated-check
+.PHONY: all small lint smoke regress cycles gating print-lint clean

@@ -57,6 +57,13 @@ package ooo_pkg;
   localparam int NXL    = 11;
   localparam int MSL    = 5;
 `endif
+  // Clock gating and operand isolation: off unless built with GATING=1.  A block can be switched by itself here.
+`ifdef CDAWG_GATING
+  localparam bit GATING_EN     = 1;
+`else
+  localparam bit GATING_EN     = 0;
+`endif
+  localparam bit GATE_FP_ARITH = GATING_EN;    // fp_arith_pipe
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
   localparam int NMVL   = 5;           // log2 eliminated moves in flight
   localparam int NMSHR  = 1 << MSL;
