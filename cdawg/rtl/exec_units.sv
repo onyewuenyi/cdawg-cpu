@@ -63,6 +63,10 @@ module alu import ooo_pkg::*; (
       A_BSET:   r = x | (64'd1 << sh);
       A_CZEQZ:  r = z == 0 ? '0 : x;
       A_CZNEZ:  r = z != 0 ? '0 : x;
+      A_VSET:   begin                                            // the smaller of the requested length and the longest one
+                  logic signed [4:0] k; logic [7:0] m;
+                  k = 5'sd4 - 5'(u.vt[5:3]) + 5'($signed(u.vt[2:0])); m = 8'd1 << k[3:0];
+                  r = u.useimm ? z : x; if (r > 64'(m)) r = 64'(m); end
       default:  r = '0;
     endcase
     if (u.w && aluop_t'(u.op) != A_ZEXTH) r = {{32{r[31]}}, r[31:0]};

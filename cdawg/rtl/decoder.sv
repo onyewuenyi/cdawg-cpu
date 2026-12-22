@@ -168,10 +168,11 @@ module decoder import ooo_pkg::*; (
       u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? (f.fpf ? 4'd12 : 4'd1) : 4'd2; r1 = 0; r2 = 0; r3 = 0; rd = 0;
       u.imm = f.flt ? {30'b0, f.fhi, 1'b0} : f.rvc ? {16'b0, f.instr[15:0]} : f.instr;     // the encoding, for tval
     end
-    u.rs1 = r1 ? {f1, i[19:15]} : '0;
-    u.rs2 = r2 ? {f2, i[24:20]} : '0;
-    u.rs3 = r3 ? {1'b1, i[31:27]} : '0;
+    u.first = 1; u.last = 1;
+    u.rs1 = r1 ? {1'b0, f1, i[19:15]} : '0;
+    u.rs2 = r2 ? {1'b0, f2, i[24:20]} : '0;
+    u.rs3 = r3 ? {2'b01, i[31:27]} : '0;
     u.rdv = rd && (fd || i[11:7] != 0);
-    u.rd  = u.rdv ? {fd, i[11:7]} : '0;
+    u.rd  = u.rdv ? {1'b0, fd, i[11:7]} : '0;
   end
 endmodule

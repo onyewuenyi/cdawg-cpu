@@ -40,6 +40,7 @@ for k in range(N):
         p(f" li t1, {R.choice([R.randrange(0, 20), 200, 1000])}; li t2, {vt}; vsetvl t0, t1, t2; sd t0, 0(s0); addi s0, s0, 8")
         if vt & 4 and (8 << sew) > 64 >> (8 - lm): sew, lm = 0, 0
         g = 1 << (lm if lm < 4 else 0)
+    if R.random() < .3: p(" fsflagsi 0")
     if R.random() < .1: p(f" csrwi vxrm, {R.randrange(4)}")
     al = R.random() < .85
     r = lambda m=1: R.randrange(32) // (g * m if al and g * m <= 8 else 1) * (g * m if al and g * m <= 8 else 1)

@@ -1,7 +1,7 @@
 // cdawg_top.sv - core + L2, with memory, device and trace ports for the test harness
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module cdawg_top import ooo_pkg::*; (
-  input  logic clk, rst, nopf,
+  input  logic clk, rst, nopf, vund,
   input  logic [63:0] reset_pc,
   input  logic mtip, msip, meip, seip,
   input  logic [63:0] mtime,
@@ -30,6 +30,10 @@ module cdawg_top import ooo_pkg::*; (
   output logic [1:0] st_size,
   output logic [63:0] tr_satp,
   output logic [1:0] tr_prv, tr_dprv,
+  output logic [CW-1:0] tr_vs,
+  output logic [CW-1:0][63:0] tr_vsl, tr_vsp,
+  output logic [CW-1:0][127:0] tr_vsq,
+  output logic [CW-1:0][15:0] tr_vsm,
   output logic tr_vst,
   output logic [63:0] tr_vsa, tr_vsd,
   output logic [1:0] tr_vss,

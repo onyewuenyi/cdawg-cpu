@@ -6,7 +6,10 @@ package ooo_pkg;
   localparam int NALU   = 4;           // integer execution pipes (0,1 also resolve branches; 2 starts divides; 3 multiplies)
   localparam int NLD    = 2;           // load pipes
   localparam int NSTD   = 2;           // store-data pipes
-  localparam int NAR    = 64;          // architectural registers: x0-x31, then f0-f31
+  localparam int NAR    = 97;          // architectural registers: x0-x31, f0-f31, v0-v31, vl
+  localparam int AVL    = 96;
+  localparam int NVX    = 2;           // vector pipes: both do simple integer work; 0 has floating point; 1 multiplies, permutes, reduces
+  localparam int NSRC   = 5;           // most sources of one operation
   localparam int NFP    = 2;           // floating-point pipes
   localparam int IBL    = 6;           // log2 instruction buffer entries
   // Two sizes of the same core.  The pipes are the same; the width and everything that holds instructions differ.
@@ -23,6 +26,8 @@ package ooo_pkg;
   localparam int QMEM   = 12;          // scheduler entries per memory port
   localparam int QSTD   = 12;          // store-data scheduler
   localparam int QFP    = 12;          // floating-point scheduler
+  localparam int QV     = 12;          // vector scheduler
+  localparam int VPL    = 6;           // log2 physical vector registers
   localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
   localparam int NDTLB  = 32;          // first-level data TLB
   localparam int MSL    = 3;           // log2 L1D misses outstanding
@@ -39,6 +44,8 @@ package ooo_pkg;
   localparam int QMEM   = 32;
   localparam int QSTD   = 32;
   localparam int QFP    = 48;
+  localparam int QV     = 32;
+  localparam int VPL    = 7;
   localparam int TAGEI  = 10;
   localparam int NDTLB  = 64;
   localparam int MSL    = 4;
@@ -46,6 +53,7 @@ package ooo_pkg;
   localparam int NMSHR  = 1 << MSL;
   localparam int NROB   = 1 << ROBL;
   localparam int NPR    = 1 << PRL;
+  localparam int NVPR   = 1 << VPL;
   localparam int NLQ    = 1 << LQL;
   localparam int NSQ    = 1 << SQL;
   localparam int NFTQ   = 1 << FTQL;
@@ -61,7 +69,9 @@ package ooo_pkg;
   typedef logic [SQL:0]    sqid_t;
   typedef logic [FTQL:0]   ftqid_t;
   typedef logic [CKL:0]    ckid_t;
-  typedef logic [PRL-1:0]  preg_t;
+  typedef logic [PRL:0]    preg_t;      // top bit set: a vector register
+  typedef logic [6:0]      areg_t;
+  typedef logic [127:0]    vreg_t;
   typedef logic [HL-1:0]   hist_t;
   typedef logic [63:0]     xlen_t;
 
@@ -106,14 +116,15 @@ package ooo_pkg;
   endfunction
 
   typedef enum logic [2:0] {BT_COND, BT_JAL, BT_CALL, BT_RET, BT_IND, BT_ICALL} btype_t;
-  typedef enum logic [3:0] {FU_ALU, FU_BR, FU_MUL, FU_DIV, FU_LD, FU_ST, FU_SYS, FU_NONE, FU_FP, FU_FDIV} fu_t;
+  typedef enum logic [3:0] {FU_ALU, FU_BR, FU_MUL, FU_DIV, FU_LD, FU_ST, FU_SYS, FU_NONE, FU_FP, FU_FDIV, FU_V} fu_t;
 
   typedef enum logic [5:0] {
     A_ADD, A_SUB, A_SLL, A_SRL, A_SRA, A_SLT, A_SLTU, A_XOR, A_OR, A_AND, A_LINK,
     A_SH1ADD, A_SH2ADD, A_SH3ADD, A_ANDN, A_ORN, A_XNOR, A_CLZ, A_CTZ, A_CPOP,
     A_MAX, A_MAXU, A_MIN, A_MINU, A_SEXTB, A_SEXTH, A_ZEXTH, A_ROL, A_ROR, A_ORCB, A_REV8,
-    A_BCLR, A_BEXT, A_BINV, A_BSET, A_CZEQZ, A_CZNEZ
+    A_BCLR, A_BEXT, A_BINV, A_BSET, A_CZEQZ, A_CZNEZ, A_VSET
   } aluop_t;
+  typedef enum logic [2:0] {VO_ALU, VO_PRM, VO_MUL, VO_RED, VO_VC, VO_FP} vop_t;   // the first two take 2 cycles, the others 4
 
   typedef enum logic [3:0] {M_MUL, M_MULH, M_MULHSU, M_MULHU, M_DIV, M_DIVU, M_REM, M_REMU,
                             M_CLMUL, M_CLMULH, M_CLMULR} mdop_t;
@@ -145,9 +156,18 @@ package ooo_pkg;
     logic         uw;          // zero-extend the low word of rs1 first
     logic         useimm, usepc;
     logic [31:0]  imm;
-    logic [5:0]   rs1, rs2, rs3, rd;   // bit 5 selects the floating-point registers
+    areg_t        rs1, rs2, rs3, rs4, rs5, rd;   // 32 and up: floating point; 64 and up: vector; 96: vl
     logic         rdv;         // writes rd (rd != x0)
-    preg_t        ps1, ps2, ps3, pd, pold;
+    preg_t        ps1, ps2, ps3, ps4, ps5, pd, pold;
+    logic         isv;         // a fast vector operation: one of the pieces of an instruction
+    logic         first, last; // piece
+    logic [2:0]   vk;          // which piece
+    logic         vlst;        // vector load or store
+    logic         vset;        // sets vtype to vt
+    logic         vnold;       // the old destination is not read
+    logic         vta, vma;    // fill tail, masked-off elements with ones
+    logic         vill;
+    logic [7:0]   vt;          // vtype after this instruction
     robid_t       rob;
     lqid_t        lq;
     sqid_t        sq;

@@ -44,6 +44,11 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic [1:0]         st_size,
   output logic [63:0]        tr_satp,         // translation state the committing instructions ran under
   output logic [1:0]         tr_prv, tr_dprv,
+  input  logic               vund,            // vector: leave agnostic elements undisturbed
+  output logic [CW-1:0]      tr_vs,           // a piece of a fast vector store: address, second line, data, bytes
+  output logic [CW-1:0][63:0] tr_vsl, tr_vsp,
+  output logic [CW-1:0][127:0] tr_vsq,
+  output logic [CW-1:0][15:0] tr_vsm,
   output logic               tr_vst,          // vector element store
   output logic [63:0]        tr_vsa, tr_vsd,
   output logic [1:0]         tr_vss,
@@ -100,10 +105,63 @@ module core import ooo_pkg::*; import cvw::*; (
     decoder d(.f(ibo[i]), .i(x), .ill, .fs, .frm, .u(du[i]));
   end
   assign dec_go = !(|dqv) || ren_go;
-  always_comb begin ibpop = 0; if (dec_go) for (int i = 0; i < DW; i++) ibpop += 3'(ibv[i]); end
+
+  // Vector instructions are split into 128-bit operations here.  vtype is followed in program order at decode;
+  // vsetvl with a register, and anything else the pipes cannot do, goes to the serial unit at the head of the ROB.
+  logic [1:0]          vs;
+  logic [6:0]          vstart;
+  logic [8:0]          dvt, dvt_n, avt;                // {vill, vtype}: at decode, next, committed
+  logic [8:0]          vtc [DW+1];
+  logic [2:0]          csub, csub_n;                   // operations of the oldest instruction already sent on
+  logic                vser;                           // an operation gave up: run its instruction serially
+  uop_t                vb [DW];
+  logic                vf [DW], vset [DW], vd0 [DW], vrd1 [DW], vk2 [DW];
+  logic [3:0]          vn [DW];
+  logic [1:0]          vhd [DW], vh1 [DW], vh2 [DW];
+  assign vtc[0] = dvt;
+  for (genvar i = 0; i < DW; i++) begin : vdc
+    logic [7:0] vto;
+    vdec vd(.u(du[i]), .vt(vtc[i][7:0]), .vill(vtc[i][8]), .von(vs != 0), .fon(fs != 0), .slow(vser || vstart != 0), .und(vund), .frm, .fast(vf[i]), .n(vn[i]),
+            .vto, .b(vb[i]), .hd(vhd[i]), .h1(vh1[i]), .h2(vh2[i]), .d0(vd0[i]), .rd1(vrd1[i]), .isset(vset[i]), .k2(vk2[i]));
+    assign vtc[i+1] = vf[i] && vset[i] ? {1'b0, vto} : vtc[i];
+  end
+  uop_t [DW-1:0]  cu;
+  logic [DW-1:0]  cuv;
+  always_comb begin
+    logic [2:0] ci, ck; logic stop;
+    ci = 0; ck = csub; stop = 0; cu = du; cuv = '0; dvt_n = dvt;
+    for (int q = 0; q < DW; q++)
+      if (!stop && ci < 3'(DW) && ibv[ci]) begin
+        uop_t r;
+        cuv[q] = 1;
+        r = vf[ci] ? vb[ci] : du[ci];
+        r.vt = vtc[ci+1][7:0]; r.vill = vtc[ci+1][8]; r.vset = vf[ci] && vset[ci];
+        dvt_n = vtc[ci+1];
+        if (vf[ci]) begin
+          r.vk = ck; r.first = ck == 0; r.last = 4'(ck) + 4'd1 == vn[ci];
+          if (vset[ci]) begin if (!r.last || !du[ci].rdv) r.rd = areg_t'(AVL); end
+          else begin
+            if (r.vlst) r.imm = 32'(ck) << 4;
+            if (r.rd[6]) r.rd = r.rd + (vd0[ci] ? 7'd0 : 7'(ck >> vhd[ci]));
+            if (r.rs2[6] && !vk2[ci]) r.rs2 = r.rs2 + 7'(ck >> vh2[ci]);
+            if (r.rs1[6]) r.rs1 = vrd1[ci] && ck != 0 ? r.rd : r.rs1 + (vrd1[ci] ? 7'd0 : 7'(ck >> vh1[ci]));
+            if (r.rdv && r.rd[6] && !r.vnold) r.rs3 = r.rd;
+          end
+        end
+        cu[q] = r;
+        if (r.last) begin ci = ci + 1; ck = 0; end else ck = ck + 1;
+        if (r.fu == FU_SYS && sysop_t'(r.op[3:0]) == S_VEC) stop = 1;       // what follows waits for it at rename
+      end
+    ibpop = dec_go ? ci : 3'd0; csub_n = ck;
+  end
+  logic [8:0] ck_vt [NCK];
+  always_ff @(posedge clk)
+    if (rst) begin csub <= 0; dvt <= 9'h100; end
+    else if (fe_redir.valid) begin csub <= 0; dvt <= cf ? avt : ck_vt[brd_ck[CKL-1:0]]; end
+    else if (dec_go) begin csub <= csub_n; dvt <= dvt_n; end
   always_ff @(posedge clk)
     if (rst || fe_redir.valid) dqv <= '0;
-    else if (dec_go) begin dqv <= ibv; dq <= du; end
+    else if (dec_go) begin dqv <= cuv; dq <= cu; end
 
   // ------------------------------------------------------------------ rename state
   preg_t          rat [NAR], amt [NAR];
@@ -114,25 +172,35 @@ module core import ooo_pkg::*; import cvw::*; (
   ckid_t          ck_head, ck_tail;
   preg_t          fl [NPR];                // free list ring; recovery just moves the head back
   logic [PRL:0]   fl_head, fl_tail, fl_chead;
-  logic [NPR-1:0] prdy;
+  logic [2*NPR-1:0] prdy;                  // upper half: vector registers
+  localparam int NFL = NPR - 65, NVF = NVPR - 32;           // free at reset
+  logic [VPL-1:0] vfl [NVPR];
+  logic [VPL:0]   vfl_head, vfl_tail, vfl_chead, vflh_n, vflh_k [DW], ck_vfl [NCK];
+  function automatic preg_t map0(input int r); return r >= AVL ? preg_t'(64) : r >= 64 ? preg_t'(NPR + r - 64) : preg_t'(r); endfunction
   lqid_t          lq_tail, lq_head;
   sqid_t          sq_tail, sq_head, sq_cp;
 
   // reorder buffer
   uop_t           rb [NROB];
-  logic           rdone_a [NROB], rdone_b [NROB], rexc [NROB], rreplay [NROB], rmisp [NROB], rtaken [NROB];
+  logic           rdone_a [NROB], rdone_b [NROB], rexc [NROB], rreplay [NROB], rbnc [NROB], rmisp [NROB], rtaken [NROB];
   logic [3:0]     rcause [NROB];
   logic [4:0]     rff [NROB];               // floating-point flags
   xlen_t          rtval [NROB], rtgt [NROB];
   robid_t         rob_head, rob_tail;
   wire robid_t    rob_n = rob_tail - rob_head;
 
-  logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy;
-  assign ren_go = |dqv && !cf && !kill.valid && !brd.valid && rob_n <= robid_t'(NROB - DW)
+  logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy, iqv_rdy;
+  // the serial unit changes registers in place, so later vector instructions wait at rename until it is done
+  logic           sv_v, vecw;
+  robid_t         sv_rob;
+  always_comb begin vecw = 0; for (int i = 0; i < DW; i++) if (dqv[i] && (dq[i].isv || isser(dq[i]))) vecw = 1; end
+  function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[3:0]) == S_VEC; endfunction
+  assign ren_go = |dqv && !cf && !(sv_v && vecw) && iqv_rdy && (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(DW) && !kill.valid && !brd.valid && rob_n <= robid_t'(NROB - DW)
                   && (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(DW) && lqid_t'(lq_tail - lq_head) <= lqid_t'(NLQ - DW)
                   && sqid_t'(sq_tail - sq_head) <= sqid_t'(NSQ - DW) && ckid_t'(ck_tail - ck_head) <= ckid_t'(NCK - DW)
                   && iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy;
 
+  function automatic logic isvr(input areg_t r); return r[6:5] == 2'b10; endfunction
   uop_t [DW-1:0]  ru;
   preg_t          rat_n [NAR];
   preg_t          rat_k [DW][NAR];          // map after each instruction of the group
@@ -141,53 +209,55 @@ module core import ooo_pkg::*; import cvw::*; (
   sqid_t          sqt_n, sqt_k [DW];
   ckid_t          ckt_n;
   always_comb begin
-    rat_n = rat; flh_n = fl_head; lqt_n = lq_tail; sqt_n = sq_tail; ckt_n = ck_tail;
+    rat_n = rat; flh_n = fl_head; lqt_n = lq_tail; sqt_n = sq_tail; ckt_n = ck_tail; vflh_n = vfl_head;
     for (int i = 0; i < DW; i++) begin
       ru[i] = dq[i];
       ru[i].rob = rob_tail + robid_t'(i);
       ru[i].ps1 = rat_n[dq[i].rs1]; ru[i].ps2 = rat_n[dq[i].rs2]; ru[i].ps3 = rat_n[dq[i].rs3];
+      ru[i].ps4 = rat_n[dq[i].rs4]; ru[i].ps5 = rat_n[dq[i].rs5];
       ru[i].lq = lqt_n; ru[i].sq = sqt_n; ru[i].ck = ckt_n;
       ru[i].pd = '0; ru[i].pold = '0;
       if (dqv[i]) begin
         if (dq[i].rdv) begin
-          ru[i].pd = fl[flh_n[PRL-1:0]]; ru[i].pold = rat_n[dq[i].rd];
-          rat_n[dq[i].rd] = ru[i].pd; flh_n = flh_n + 1;
+          ru[i].pold = rat_n[dq[i].rd];
+          if (isvr(dq[i].rd)) begin ru[i].pd = {1'b1, PRL'(vfl[vflh_n[VPL-1:0]])}; vflh_n = vflh_n + 1; end
+          else begin ru[i].pd = fl[flh_n[PRL-1:0]]; flh_n = flh_n + 1; end
+          rat_n[dq[i].rd] = ru[i].pd;
         end
         if (dq[i].fu == FU_LD) lqt_n = lqt_n + 1;
         if (dq[i].fu == FU_ST) sqt_n = sqt_n + 1;
         if (dq[i].fu == FU_BR) ckt_n = ckt_n + 1;
       end
-      rat_k[i] = rat_n; flh_k[i] = flh_n; lqt_k[i] = lqt_n; sqt_k[i] = sqt_n;
+      rat_k[i] = rat_n; flh_k[i] = flh_n; vflh_k[i] = vflh_n; lqt_k[i] = lqt_n; sqt_k[i] = sqt_n;
     end
   end
 
   // ------------------------------------------------------------------ wakeup and issue
   localparam int NI = 5;                   // ALU0/BR ALU1/BR ALU2 ALU3/MUL DIV
-  localparam int NW = NALU + 1 + 1 + (NLD + 1) + NFP + 1 + 1;
+  localparam int NWX = NALU + 1 + 1 + (NLD + 1) + NFP + 1 + 1;
+  localparam int NWS = NWX + NVX;          // ports that can wake scalar registers come first
+  localparam int NW = NWS + NVX + NLD + 1;
   logic  [NW-1:0]       wk_v;
   logic  [NLD-1:0]      sp_v, sp_bad;
   preg_t [NLD-1:0]      sp_p, sp_bp;
   preg_t [NW-1:0]       wk_p;
-  logic  [DW-1:0]       er1, er2, er3, ev_i, ev_m, ev_s, ev_f;
+  logic  [DW-1:0]       ev_i, ev_m, ev_s, ev_f, ev_v;
+  logic  [DW-1:0][NSRC-1:0] er, em, es;
+  preg_t [DW-1:0][NSRC-1:0] rs_t;
+  logic  [DW-1:0][NVX-1:0] ep_v;
   logic  [DW-1:0][NFP:0]  ep_f;
   logic  [DW-1:0][NI-1:0] ep_i;
   logic  [DW-1:0][NLD:0]  ep_m;
   logic  [DW-1:0][NSTD-1:0] ep_s;
   uop_t  [DW-1:0]       um, us;
-  logic  [DW-1:0]       em1, es1;
   always_comb
     for (int i = 0; i < DW; i++) begin
-      er1[i] = prdy[ru[i].ps1]; er2[i] = prdy[ru[i].ps2]; er3[i] = prdy[ru[i].ps3];
-      for (int w = 0; w < NW; w++) if (wk_v[w]) begin
-        if (wk_p[w] == ru[i].ps1) er1[i] = 1;
-        if (wk_p[w] == ru[i].ps2) er2[i] = 1;
-        if (wk_p[w] == ru[i].ps3) er3[i] = 1;
-      end
-      // a register allocated earlier in this group cannot be ready
-      for (int j = 0; j < i; j++) if (dqv[j] && ru[j].rdv) begin
-        if (ru[j].pd == ru[i].ps1) er1[i] = 0;
-        if (ru[j].pd == ru[i].ps2) er2[i] = 0;
-        if (ru[j].pd == ru[i].ps3) er3[i] = 0;
+      rs_t[i] = {ru[i].ps5, ru[i].ps4, ru[i].ps3, ru[i].ps2, ru[i].ps1};
+      for (int k = 0; k < NSRC; k++) begin
+        er[i][k] = prdy[rs_t[i][k]];
+        for (int w = 0; w < NW; w++) if (wk_v[w] && wk_p[w] == rs_t[i][k]) er[i][k] = 1;
+        // a register allocated earlier in this group cannot be ready
+        for (int j = 0; j < i; j++) if (dqv[j] && ru[j].rdv && ru[j].pd == rs_t[i][k]) er[i][k] = 0;
       end
       ev_i[i] = ren_go && dqv[i] && ru[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV};
       ev_m[i] = ren_go && dqv[i] && ru[i].fu inside {FU_LD, FU_ST};
@@ -199,7 +269,9 @@ module core import ooo_pkg::*; import cvw::*; (
       ep_f[i] = ru[i].fu == FU_FDIV ? 3'b100 : 3'b011;
       um[i] = ru[i]; um[i].ps2 = '0;                          // the address half of a memory operation
       us[i] = ru[i]; us[i].ps1 = ru[i].ps2; us[i].ps2 = '0;   // the data half of a store
-      em1[i] = er1[i]; es1[i] = er2[i];
+      em[i] = er[i]; em[i][1] = 1; es[i] = '1; es[i][0] = er[i][1];
+      ev_v[i] = ren_go && dqv[i] && ru[i].fu == FU_V;
+      ep_v[i] = ru[i].op == 6'(VO_ALU) ? 2'b11 : ru[i].op == 6'(VO_FP) ? 2'b01 : 2'b10;
     end
 
   logic [DW-1:0]    wt_i, wt_m;
@@ -212,17 +284,21 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NSTD-1:0]  ss_v;  uop_t [NSTD-1:0] ss_u;
   logic [NLD:0]     ld_block;
   logic             div_ok;
-  iq_split #(.N(QINT), .NP(NI), .NW(NW)) iqi(.clk, .rst, .want(wt_i), .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3('1),
-    .enq_ports(ep_i), .ready(iqi_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
-  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW)) iqm(.clk, .rst, .want(wt_m), .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r1(em1), .enq_r2('1), .enq_r3('1),
+  iq_split #(.N(QINT), .NP(NI), .NW(NWS)) iqi(.clk, .rst, .want(wt_i), .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r(er),
+    .enq_ports(ep_i), .ready(iqi_rdy), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
+  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW), .NS(5)) iqm(.clk, .rst, .want(wt_m), .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r(em),
     .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
-  iq #(.N(QSTD), .NP(NSTD), .NW(NW)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r1(es1), .enq_r2('1), .enq_r3('1),
+  iq #(.N(QSTD), .NP(NSTD), .NW(NW), .NS(1)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r(es),
     .enq_ports(ep_s), .ready(iqs_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
 
   logic [NFP:0]     fs_v;  uop_t [NFP:0]    fs_u;
   logic             fdiv_ok;
-  iq #(.N(QFP), .NP(NFP+1), .NW(NW)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_f), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3(er3),
-    .enq_ports(ep_f), .ready(iqf_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
+  iq #(.N(QFP), .NP(NFP+1), .NW(NWS)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_f), .enq(ru), .enq_r(er),
+    .enq_ports(ep_f), .ready(iqf_rdy), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
+
+  logic [NVX-1:0]   gs_v;  uop_t [NVX-1:0]  gs_u;
+  iq #(.N(QV), .NP(NVX), .NW(NW), .NS(5)) iqv(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_v), .enq(ru), .enq_r(er),
+    .enq_ports(ep_v), .ready(iqv_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .iss_v(gs_v), .iss(gs_u));
 
   function automatic logic dead(input robid_t r); return cf || (kill.valid && younger(r, kill.rob)); endfunction
 
@@ -244,11 +320,21 @@ module core import ooo_pkg::*; import cvw::*; (
     for (int p = 0; p < NSTD; p++) begin rs_v[p] <= ss_v[p] && !dead(ss_u[p].rob) && !rst; rs[p] <= ss_u[p]; end
     for (int p = 0; p <= NFP; p++) begin rf_v[p] <= fs_v[p] && !dead(fs_u[p].rob) && !rst; rf[p] <= fs_u[p]; end
   end
+  // vector pipes: g0 operand read, then V1 to V4
+  logic [NVX-1:0][4:0] g_v;  uop_t [NVX-1:0][4:0] g;
+  vreg_t [NVX-1:0]  vy2, vy4;  xlen_t [NVX-1:0] vxo;  logic [NVX-1:0][4:0] vfl4;  logic [NVX-1:0] vbnc;
+  always_ff @(posedge clk)
+    for (int p = 0; p < NVX; p++) begin
+      g_v[p][0] <= gs_v[p] && !dead(gs_u[p].rob) && !rst; g[p][0] <= gs_u[p];
+      for (int k = 1; k < 5; k++) begin g_v[p][k] <= g_v[p][k-1] && !dead(g[p][k-1].rob) && !rst; g[p][k] <= g[p][k-1]; end
+    end
+  function automatic logic vlong(input uop_t u); return u.op[2:0] > 3'(VO_PRM); endfunction      // takes four cycles
   logic [NALU-1:0] ex_alu;                 // ALU or branch result this cycle
   always_comb for (int p = 0; p < NALU; p++) ex_alu[p] = ex_v[p] && ex[p].fu inside {FU_ALU, FU_BR};
 
   localparam int FRP = 2*NI + (NLD+1) + NSTD;         // first floating-point read port
-  localparam int NRP = FRP + 3*(NFP+1);
+  localparam int VRP = FRP + 3*(NFP+1);               // vector pipes: scalar operand and vl; memory operations: vl
+  localparam int NRP = VRP + 2*NVX + NLD + 1;
   preg_t [NRP-1:0] rp;
   xlen_t [NRP-1:0] rv;
   always_comb begin
@@ -256,14 +342,62 @@ module core import ooo_pkg::*; import cvw::*; (
     for (int p = 0; p <= NLD; p++) rp[2*NI+p] = rm[p].ps1;
     for (int p = 0; p < NSTD; p++) rp[2*NI+NLD+1+p] = rs[p].ps1;
     for (int p = 0; p <= NFP; p++) begin rp[FRP+3*p] = rf[p].ps1; rp[FRP+3*p+1] = rf[p].ps2; rp[FRP+3*p+2] = rf[p].ps3; end
+    for (int p = 0; p < NVX; p++) begin rp[VRP+2*p] = g[p][0].ps1; rp[VRP+2*p+1] = g[p][0].ps5; end
+    for (int p = 0; p <= NLD; p++) rp[VRP+2*NVX+p] = rm[p].ps5;
     for (int r = 0; r < NRP; r++) begin
-      rv[r] = prf[rp[r]];
+      rv[r] = prf[rp[r][PRL-1:0]];
       for (int p = 0; p < NALU; p++) if (ex_alu[p] && ex[p].rdv && ex[p].pd == rp[r]) rv[r] = ex_y[p];
       if (m3_v && m3.rdv && m3.pd == rp[r]) rv[r] = m3_y;
       for (int p = 0; p < NFP; p++) if (f4_v[p] && f4[p].rdv && f4[p].pd == rp[r]) rv[r] = f4_y[p];
+      for (int p = 0; p < NVX; p++) if (g_v[p][2] && g[p][2].rdv && !vlong(g[p][2]) && g[p][2].pd == rp[r]) rv[r] = vxo[p];
       if (rp[r] == '0) rv[r] = '0;
     end
   end
+
+  // vector registers: pipes read vs1 vs2 vd v0; memory operations v0, then the old destination; stores their data
+  localparam int NVR = 4*NVX + 2*(NLD+1) + NSTD, NVW = 2*NVX + NLD + 1;
+  preg_t [NVR-1:0] vrp;  vreg_t [NVR-1:0] vrd, vrv;
+  logic  [NVW-1:0] vwv;  preg_t [NVW-1:0] vwp;  vreg_t [NVW-1:0] vwd;
+  logic  [NLD:0]   vl_v; preg_t [NLD:0] vl_p, vl_o; vreg_t [NLD:0] vl_d; logic [NLD:0][15:0] vl_bm, vl_fm;   // vector load data
+  always_comb begin
+    for (int p = 0; p < NVX; p++) begin vrp[4*p] = g[p][0].ps1; vrp[4*p+1] = g[p][0].ps2; vrp[4*p+2] = g[p][0].ps3; vrp[4*p+3] = g[p][0].ps4; end
+    for (int p = 0; p <= NLD; p++) begin vrp[4*NVX+p] = rm[p].ps4; vrp[4*NVX+NLD+1+p] = vl_o[p]; end
+    for (int p = 0; p < NSTD; p++) vrp[4*NVX+2*(NLD+1)+p] = rs[p].ps1;
+    for (int r = 0; r < NVR; r++) begin
+      vrv[r] = vrd[r];
+      for (int p = 0; p < NVX; p++) begin
+        if (g_v[p][2] && g[p][2].rdv && !vlong(g[p][2]) && g[p][2].pd == vrp[r]) vrv[r] = vy2[p];
+        if (g_v[p][4] && g[p][4].rdv && vlong(g[p][4]) && g[p][4].pd == vrp[r]) vrv[r] = vy4[p];
+      end
+    end
+    for (int p = 0; p < NVX; p++) begin
+      vwv[2*p] = g_v[p][2] && g[p][2].rdv && !vlong(g[p][2]) && g[p][2].pd[PRL] && !dead(g[p][2].rob); vwp[2*p] = g[p][2].pd; vwd[2*p] = vy2[p];
+      vwv[2*p+1] = g_v[p][4] && g[p][4].rdv && vlong(g[p][4]) && !dead(g[p][4].rob); vwp[2*p+1] = g[p][4].pd; vwd[2*p+1] = vy4[p];
+    end
+    for (int p = 0; p <= NLD; p++) begin
+      vwv[2*NVX+p] = vl_v[p]; vwp[2*NVX+p] = vl_p[p];
+      for (int b = 0; b < 16; b++) vwd[2*NVX+p][8*b +: 8] = vl_bm[p][b] ? vl_d[p][8*b +: 8] : vl_fm[p][b] ? 8'hff : vrd[4*NVX+NLD+1+p][8*b +: 8];
+    end
+  end
+  for (genvar p = 0; p < NVX; p++) begin : vps
+    vpipe #(.FP(p == 0), .MX(p == NVX-1)) vp(.clk, .rst, .frm, .v(g_v[p][0]), .u(g[p][0]), .s1(vrv[4*p]), .s2(vrv[4*p+1]), .od(vrv[4*p+2]), .v0(vrv[4*p+3]),
+      .x(rv[VRP+2*p]), .vl(rv[VRP+2*p+1][7:0]), .bnc(vbnc[p]), .y2(vy2[p]), .xo(vxo[p]), .y4(vy4[p]), .fl4(vfl4[p]));
+  end
+  // bytes of a vector memory operation, and the smallest access that holds them
+  logic [NLD:0][15:0] mb, mf;  logic [NLD:0][2:0] mz;  logic [NLD:0] mbad;
+  always_comb
+    for (int p = 0; p <= NLD; p++) begin
+      logic [7:0] e; logic whole; logic [1:0] w;
+      w = rm[p].instr[13:12]; whole = rm[p].instr[24:20] == 5'd8;
+      mb[p] = '0; mf[p] = '0; mz[p] = 0;
+      for (int b = 0; b < 16; b++) begin
+        e = (8'(rm[p].vk) << (3'd4 - 3'(w))) + (8'(b) >> w);
+        mb[p][b] = whole || (e < rv[VRP+2*NVX+p][7:0] && (rm[p].instr[25] || vrv[4*NVX+p][e[6:0]]));
+        mf[p][b] = e >= rv[VRP+2*NVX+p][7:0] ? rm[p].vta : rm[p].vma;
+        if (mb[p][b]) mz[p] = b > 7 ? 3'd4 : b > 3 ? 3'd3 : b > 1 ? 3'd2 : 3'(b);
+      end
+      mbad[p] = !whole && rm[p].vnold && rv[VRP+2*NVX+p][7:0] == 0;       // nothing may be written, and the old value was not kept
+    end
 
   // ------------------------------------------------------------------ execute
   logic [NALU-1:0] ex_taken;
@@ -326,6 +460,7 @@ module core import ooo_pkg::*; import cvw::*; (
   end
 
   // ------------------------------------------------------------------ memory
+  logic  [NLD:0] lw_v;                                  // vector load about to deliver its data
   logic  [NLD:0] wb_v, wb_rdv, lx_v, lx_pf;  preg_t [NLD:0] wb_p;  xlen_t [NLD:0] wb_d, lx_tval;  robid_t [NLD:0] wb_rob, lx_rob;
   logic          sta_v;  robid_t sta_rob;
   logic  [1:0]   viol_v; robid_t [1:0] viol_rob;
@@ -333,17 +468,22 @@ module core import ooo_pkg::*; import cvw::*; (
   logic          ns_v, ns_done, ns_exc, clean_v, clean_done, sq_idle, io_busy;
   logic  [3:0]   ns_cause;
   xlen_t         sa, sb, ns_rd;
+  logic  [7:0]   svl;                                   // vl for the instruction at the head
+  logic  [NLD:0] mbn_v;  robid_t [NLD:0] mbn_rob;       // vector memory operations that need the serial unit
+  logic  [CW-1:0][SQL-1:0] cs_i;
   uop_t          hu;                                    // instruction at the head
   wire sysop_t   hop = sysop_t'(hu.op[3:0]);
   logic          vm_v, vm_we, vm_chk;  logic [1:0] vm_size;  xlen_t vm_a, vm_wd;     // vector element access
-  sqid_t [NSTD-1:0] sd_sq;  xlen_t [NSTD-1:0] sd_d;  logic [NSTD-1:0] sd_v;
+  sqid_t [NSTD-1:0] sd_sq;  vreg_t [NSTD-1:0] sd_d;  logic [NSTD-1:0] sd_v;
   logic [DW-1:0] al_v;
   always_comb begin
-    for (int p = 0; p < NSTD; p++) begin sd_v[p] = rs_v[p] && !dead(rs[p].rob); sd_sq[p] = rs[p].sq; sd_d[p] = rv[2*NI+NLD+1+p]; end
+    for (int p = 0; p < NSTD; p++) begin sd_v[p] = rs_v[p] && !dead(rs[p].rob); sd_sq[p] = rs[p].sq; sd_d[p] = rs[p].ps1[PRL] ? vrv[4*NVX+2*(NLD+1)+p] : 128'(rv[2*NI+NLD+1+p]); end
     al_v = dqv;
   end
-  lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .sq_tail,
+  lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .lw_v, .sq_tail,
     .rl_v(rm_v[NLD-1:0]), .rl(rm[NLD-1:0]), .rl_a(rv[2*NI +: NLD]), .rs_v(rm_v[NLD]), .rs(rm[NLD]), .rs_a(rv[2*NI+NLD]),
+    .rl_bm(mb), .rl_fm(mf), .rl_sz(mz), .rl_bad(mbad), .vl_v, .vl_p, .vl_o, .vl_d, .vl_bm, .vl_fm, .mbn_v, .mbn_rob,
+    .cs_i, .cs_a(tr_vsl), .cs_l(tr_vsp), .cs_d(tr_vsq), .cs_m(tr_vsm),
     .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .sp_v, .sp_p, .sp_bad, .sp_bp, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
     .tlb_fill(dw_fill), .walk_busy(dw_busy), .tlb_e, .walk_v(dw_v), .walk_va(dw_va), .pw_v, .pw_pa, .pw_ack, .pw_d,
     .viol_v, .viol_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(hop == S_VEC ? (vm_we ? S_VST : S_VLD) : hop), .ns_chk(hop == S_VEC && vm_chk), .ns_f5(hop == S_VEC ? 5'b11111 : hu.instr[31:27]),
@@ -380,11 +520,15 @@ module core import ooo_pkg::*; import cvw::*; (
   logic        v_fin, v_exc, v_mexc, v_dirty, vcw, vxsat;
   logic [3:0]  v_cause;
   logic [4:0]  v_ffl;
-  logic [1:0]  vs, vxrm;
-  logic [6:0]  vstart;
-  xlen_t       v_rd, v_tval, vcd, vl, vtype;
-  vec vec(.clk, .rst, .go(yst == Y_EX && hop == S_VEC), .i(hu.instr), .x1(sa), .x2(sb), .von(vs != 0), .fon(fs != 0), .frm, .ffl(v_ffl), .fin(v_fin), .exc(v_exc), .memexc(v_mexc),
-    .cause(v_cause), .rd(v_rd), .tval(v_tval), .dirty(v_dirty), .cw(vcw), .ca(hu.instr[31:20]), .cd(vcd), .vl_r(vl), .vtype_r(vtype), .vstart, .vxrm,
+  logic [1:0]  vxrm;
+  xlen_t       v_rd, v_tval, vcd, vtype, v_vld;
+  logic        v_vlw, vtw, cvdirty;
+  logic [7:0]  vtd;
+  logic [31:0][VPL-1:0] vmp;
+  always_comb for (int r = 0; r < 32; r++) vmp[r] = amt[64+r][VPL-1:0];
+  vec #(.NVR(NVR), .NVW(NVW)) vec(.clk, .rst, .go(yst == Y_EX && hop == S_VEC), .i(hu.instr), .x1(sa), .x2(sb), .von(vs != 0), .fon(fs != 0), .frm, .ffl(v_ffl), .fin(v_fin), .exc(v_exc), .memexc(v_mexc),
+    .cause(v_cause), .rd(v_rd), .tval(v_tval), .dirty(v_dirty), .cw(vcw), .ca(hu.instr[31:20]), .cd(vcd), .vl(svl), .vlw(v_vlw), .vld(v_vld), .vtype_r(vtype), .vt(avt[7:0]), .vill(avt[8]), .vtw, .vtd,
+    .mp(vmp), .fr_p(vrp), .fr_d(vrd), .fw_v(vwv), .fw_p(vwp), .fw_d(vwd), .vstart, .vxrm,
     .vxsat, .m_v(vm_v), .m_we(vm_we), .m_chk(vm_chk), .m_size(vm_size), .m_a(vm_a), .m_wd(vm_wd), .m_done(ns_done), .m_exc(ns_exc), .m_cause(ns_cause), .m_rd(ns_rd));
   assign clean_v = yst == Y_EX && hop == S_FENCEI && sq_idle;
   always_comb begin
@@ -408,7 +552,7 @@ module core import ooo_pkg::*; import cvw::*; (
     if (rst || cf) yst <= Y_IDLE;
     else case (yst)
       Y_IDLE: if (head_v && hu.fu == FU_SYS && !rdone_a[hi] && !irq_take && !trap) begin
-                yst <= Y_EX; sa <= hu.ps1 == 0 ? '0 : prf[hu.ps1]; sb <= hu.ps2 == 0 ? '0 : prf[hu.ps2];
+                yst <= Y_EX; sa <= hu.ps1 == 0 ? '0 : prf[hu.ps1[PRL-1:0]]; sb <= hu.ps2 == 0 ? '0 : prf[hu.ps2[PRL-1:0]]; svl <= prf[amt[AVL][PRL-1:0]][7:0];
               end
       Y_EX:   if (y_fin) begin yst <= Y_DONE; yret <= ret_pc; end
       default: yst <= Y_IDLE;
@@ -421,11 +565,11 @@ module core import ooo_pkg::*; import cvw::*; (
     .wen(y_wen), .wdata(hu.instr[14] ? 64'(hu.instr[19:15]) : sa), .rdata(csr_rd), .illegal(csr_ill),
     .trap, .trap_int, .trap_cause(trap_int ? irq_cause : rcause[hi]), .trap_pc(hu.pc), .trap_val(trap_int ? '0 : rtval[hi]), .trap_vec,
     .mret(yst == Y_EX && hop == S_MRET && !mret_ill), .sret(yst == Y_EX && hop == S_SRET && !sret_ill), .ret_pc,
-    .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .vs, .v_dirty, .vcw, .vcd, .vl, .vtype, .vstart, .vxrm, .vxsat, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
+    .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .vs, .v_dirty(v_dirty || cvdirty), .vcw, .vcd, .vl(64'(svl)), .vtype, .vstart, .vxrm, .vxsat, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
 
   // ------------------------------------------------------------------ commit
-  assign irq_take = irq && head_v && !cf && !rdone_a[hi] && yst == Y_IDLE && !io_busy && !io_v;
-  logic [3:0]     nc, nbr;
+  assign irq_take = irq && head_v && hu.first && !cf && !rdone_a[hi] && yst == Y_IDLE && !io_busy && !io_v;
+  logic [3:0]     nc, nbr, ncl;
   logic [CW-1:0]  cv;
   logic           cflush, pfretry, pfagain;
   always_ff @(posedge clk) if (rst || trap || nc != 0) pfagain <= 0; else if (pfretry) pfagain <= 1;
@@ -433,7 +577,7 @@ module core import ooo_pkg::*; import cvw::*; (
   always_comb begin
     logic stop; logic [2:0] ncf;
     cv = '0; nc = 0; cm_ld = 0; cm_st = 0; nbr = 0; ncf = 0; trap = 0; trap_int = 0; cflush = 0; pfretry = 0; cflush_pc = '0; train = '0;
-    stop = cf; fp_fl = '0; fp_dirty = 0;
+    stop = cf; fp_fl = '0; fp_dirty = 0; ncl = 0; vtw = 0; vtd = '0; cvdirty = 0; tr_vs = '0; cs_i = '0;
     tr_v = '0; tr_rdv = '0; tr_pc = '0; tr_wd = '0; tr_instr = '0; tr_rd = '0; tr_sync = '0;
     if (irq_take) begin trap = 1; trap_int = 1; cflush = 1; cflush_pc = trap_vec; stop = 1; end
     for (int i = 0; i < CW; i++) begin
@@ -451,11 +595,14 @@ module core import ooo_pkg::*; import cvw::*; (
             end else begin trap = 1; cflush = 1; cflush_pc = trap_vec; end
           end
         end
-        else if (rreplay[x]) begin stop = 1; if (i == 0) begin cflush = 1; cflush_pc = c.pc; end end
+        else if (rbnc[x] || rreplay[x]) begin stop = 1; if (i == 0) begin cflush = 1; cflush_pc = c.pc; end end
         else if ((c.fu == FU_BR || c.bt != BT_COND) && ncf == 2) stop = 1;
         else begin
-          cv[i] = 1; nc = nc + 1;
-          fp_fl |= rff[x]; fp_dirty |= (c.rdv && c.rd[5]) || |rff[x];
+          cv[i] = 1; nc = nc + 1; if (c.last) ncl = ncl + 1;
+          fp_fl |= rff[x]; fp_dirty |= (c.rdv && c.rd[6:5] == 2'b01) || |rff[x];
+          if (c.vset) begin vtw = 1; vtd = c.vt; end
+          if (c.isv && c.fu != FU_ST) cvdirty = 1;
+          if (c.isv && c.fu == FU_ST) begin tr_vs[i] = 1; cs_i[i] = c.sq[SQL-1:0]; end
           if (c.fu == FU_LD) cm_ld = cm_ld + 1;
           if (c.fu == FU_ST) cm_st = cm_st + 1;
           if (c.fu == FU_BR) nbr = nbr + 1;
@@ -468,15 +615,15 @@ module core import ooo_pkg::*; import cvw::*; (
             stop = 1;
             // anything that can change how later instructions execute refetches them
             if ((sysop_t'(c.op[3:0]) inside {S_CSRRW, S_CSRRS, S_CSRRC} && (sysop_t'(c.op[3:0]) == S_CSRRW || c.instr[19:15] != 0))
-                || sysop_t'(c.op[3:0]) inside {S_FENCEI, S_SFENCE}) begin cflush = 1; cflush_pc = c.pc + 64'd4; end
+                || sysop_t'(c.op[3:0]) inside {S_FENCEI, S_SFENCE} || (isser(c) && c.instr[6:0] == 7'h57 && c.instr[14:12] == 3'd7)) begin cflush = 1; cflush_pc = c.pc + 64'd4; end
             if (sysop_t'(c.op[3:0]) inside {S_MRET, S_SRET}) begin cflush = 1; cflush_pc = yret; end
           end
-          tr_v[i] = 1; tr_rdv[i] = c.rdv; tr_pc[i] = c.pc; tr_instr[i] = c.instr; tr_rd[i] = c.rd; tr_wd[i] = prf[c.pd];
+          tr_v[i] = c.last; tr_rdv[i] = c.rdv && c.rd < 7'd64; tr_pc[i] = c.pc; tr_instr[i] = c.instr; tr_rd[i] = c.rd[5:0]; tr_wd[i] = prf[c.pd[PRL-1:0]];
           tr_sync[i] = c.fu == FU_SYS;
         end
       end else stop = 1;
     end
-    cinstr = nc;
+    cinstr = ncl;
   end
   assign tr_trap = trap; assign tr_int = trap_int; assign tr_cause = trap_int ? irq_cause : rcause[hi]; assign tr_tval = rtval[hi];
   always_ff @(posedge clk) begin
@@ -497,18 +644,25 @@ module core import ooo_pkg::*; import cvw::*; (
     wk_v[NALU+1] = div_done && divu.rdv && !div_kill; wk_p[NALU+1] = divu.pd;
     for (int p = 0; p <= NLD; p++) begin wk_v[NALU+2+p] = wb_v[p] && wb_rdv[p]; wk_p[NALU+2+p] = wb_p[p]; end
     for (int p = 0; p < NFP; p++) begin wk_v[NALU+NLD+3+p] = f2_v[p] && f2[p].rdv; wk_p[NALU+NLD+3+p] = f2[p].pd; end
-    wk_v[NW-2] = fdiv_done && fdivu.rdv && !fdiv_kill; wk_p[NW-2] = fdivu.pd;
-    wk_v[NW-1] = y_wr; wk_p[NW-1] = hu.pd;
+    wk_v[NWX-2] = fdiv_done && fdivu.rdv && !fdiv_kill; wk_p[NWX-2] = fdivu.pd;
+    wk_v[NWX-1] = y_wr; wk_p[NWX-1] = hu.pd;
+    for (int p = 0; p < NVX; p++) begin
+      wk_v[NWX+p] = g_v[p][0] && g[p][0].rdv && !vlong(g[p][0]); wk_p[NWX+p] = g[p][0].pd;
+      wk_v[NWS+p] = g_v[p][2] && g[p][2].rdv && vlong(g[p][2]);  wk_p[NWS+p] = g[p][2].pd;
+    end
+    for (int p = 0; p <= NLD; p++) begin wk_v[NWS+NVX+p] = lw_v[p]; wk_p[NWS+NVX+p] = wb_p[p]; end
   end
 
   always_ff @(posedge clk)
     if (rst) begin
-      for (int i = 0; i < NAR; i++) begin rat[i] <= preg_t'(i); amt[i] <= preg_t'(i); end
-      for (int i = 0; i < NPR; i++) begin fl[i] <= preg_t'(i + NAR); prf[i] <= '0; end
-      fl_head <= 0; fl_chead <= 0; fl_tail <= (PRL+1)'(NPR - NAR); prdy <= '1;
+      for (int i = 0; i < NAR; i++) begin rat[i] <= map0(i); amt[i] <= map0(i); end
+      for (int i = 0; i < NPR; i++) begin fl[i] <= preg_t'((i + 65) % NPR); prf[i] <= '0; end
+      for (int i = 0; i < NVPR; i++) vfl[i] <= VPL'(i + 32);
+      vfl_head <= 0; vfl_chead <= 0; vfl_tail <= (VPL+1)'(NVF); sv_v <= 0; vser <= 0;
+      fl_head <= 0; fl_chead <= 0; fl_tail <= (PRL+1)'(NFL); prdy <= '1;
       ck_head <= 0; ck_tail <= 0; lq_tail <= 0; sq_tail <= 0; rob_head <= 0; rob_tail <= 0; ftq_head <= 0;
     end else begin
-      logic [PRL:0] ft, fc;
+      logic [PRL:0] ft, fc; logic [VPL:0] vft, vfc;
       // results
       for (int p = 0; p < NALU; p++) if (ex_alu[p] && !dead(ex[p].rob)) begin
         if (ex[p].rdv) prf[ex[p].pd] <= ex_y[p];
@@ -533,6 +687,16 @@ module core import ooo_pkg::*; import cvw::*; (
           rcause[lx_rob[p][ROBL-1:0]] <= p == NLD ? (lx_pf[p] ? 4'd15 : 4'd7) : (lx_pf[p] ? 4'd13 : 4'd5);
         end
       end
+      for (int p = 0; p < NVX; p++) begin
+        if (vbnc[p] && !dead(g[p][1].rob)) rbnc[g[p][1].rob[ROBL-1:0]] <= 1;
+        if (g_v[p][2] && !vlong(g[p][2]) && !dead(g[p][2].rob)) begin
+          rdone_a[g[p][2].rob[ROBL-1:0]] <= 1;
+          if (g[p][2].rdv && !g[p][2].pd[PRL]) prf[g[p][2].pd[PRL-1:0]] <= vxo[p];
+        end
+        if (g_v[p][4] && vlong(g[p][4]) && !dead(g[p][4].rob)) begin rdone_a[g[p][4].rob[ROBL-1:0]] <= 1; rff[g[p][4].rob[ROBL-1:0]] <= vfl4[p]; end
+      end
+      for (int p = 0; p <= NLD; p++) if (mbn_v[p]) begin rdone_a[mbn_rob[p][ROBL-1:0]] <= 1; rbnc[mbn_rob[p][ROBL-1:0]] <= 1; end
+      if (v_vlw) prf[amt[AVL][PRL-1:0]] <= v_vld;
       if (sta_v) rdone_a[sta_rob[ROBL-1:0]] <= 1;
       for (int p = 0; p < NSTD; p++) if (sd_v[p]) rdone_b[rs[p].rob[ROBL-1:0]] <= 1;
       for (int p = 0; p < 2; p++) if (viol_v[p]) rreplay[viol_rob[p][ROBL-1:0]] <= 1;
@@ -548,17 +712,17 @@ module core import ooo_pkg::*; import cvw::*; (
       if (ren_go) begin
         logic [2:0] n;
         n = 0;
-        rat <= rat_n; fl_head <= flh_n; lq_tail <= lqt_n; sq_tail <= sqt_n; ck_tail <= ckt_n;
+        rat <= rat_n; fl_head <= flh_n; vfl_head <= vflh_n; lq_tail <= lqt_n; sq_tail <= sqt_n; ck_tail <= ckt_n;
         for (int i = 0; i < DW; i++) if (dqv[i]) begin
           logic [ROBL-1:0] x;
           x = ru[i].rob[ROBL-1:0]; n = n + 1;
           rb[x] <= ru[i];
           rdone_a[x] <= ru[i].fu == FU_NONE; rdone_b[x] <= ru[i].fu != FU_ST;
-          rexc[x] <= ru[i].exc; rcause[x] <= ru[i].cause; rreplay[x] <= 0; rmisp[x] <= 0; rff[x] <= 0;
+          rexc[x] <= ru[i].exc; rcause[x] <= ru[i].cause; rreplay[x] <= 0; rbnc[x] <= 0; rmisp[x] <= 0; rff[x] <= 0;
           rtval[x] <= ru[i].cause == 4'd2 ? 64'(ru[i].imm) : ru[i].cause inside {4'd1, 4'd12} ? ru[i].pc + 64'(ru[i].imm) : ru[i].cause == 4'd3 ? ru[i].pc : '0;
           if (ru[i].rdv) prdy[ru[i].pd] <= 0;
           if (ru[i].fu == FU_BR) begin
-            ck_rat[ru[i].ck[CKL-1:0]] <= rat_k[i]; ck_fl[ru[i].ck[CKL-1:0]] <= flh_k[i];
+            ck_rat[ru[i].ck[CKL-1:0]] <= rat_k[i]; ck_fl[ru[i].ck[CKL-1:0]] <= flh_k[i]; ck_vfl[ru[i].ck[CKL-1:0]] <= vflh_k[i]; ck_vt[ru[i].ck[CKL-1:0]] <= {ru[i].vill, ru[i].vt};
             ck_lq[ru[i].ck[CKL-1:0]] <= lqt_k[i]; ck_sq[ru[i].ck[CKL-1:0]] <= sqt_k[i];
           end
         end
@@ -566,22 +730,34 @@ module core import ooo_pkg::*; import cvw::*; (
       end
 
       // commit
-      ft = fl_tail; fc = fl_chead;
+      ft = fl_tail; fc = fl_chead; vft = vfl_tail; vfc = vfl_chead;
       for (int i = 0; i < CW; i++) if (cv[i]) begin
         logic [ROBL-1:0] x;
         x = ROBL'(rob_head + robid_t'(i));
         ftq_head <= rb[x].ftq;
-        if (rb[x].rdv) begin amt[rb[x].rd] <= rb[x].pd; fl[ft[PRL-1:0]] <= rb[x].pold; ft = ft + 1; fc = fc + 1; end
+        if (rb[x].rdv) begin 
+          amt[rb[x].rd] <= rb[x].pd;
+          if (rb[x].pold[PRL]) begin vfl[vft[VPL-1:0]] <= rb[x].pold[VPL-1:0]; vft = vft + 1; vfc = vfc + 1; end
+          else begin fl[ft[PRL-1:0]] <= rb[x].pold; ft = ft + 1; fc = fc + 1; end
+        end
       end
-      fl_tail <= ft; fl_chead <= fc;
+      fl_tail <= ft; fl_chead <= fc; vfl_tail <= vft; vfl_chead <= vfc;
       rob_head <= rob_head + robid_t'(nc);
       ck_head <= ck_head + ckid_t'(nbr);
 
+      // the serial vector instruction in flight, if any
+      if (cf || (sv_v && kill.valid && younger(sv_rob, kill.rob))) sv_v <= 0;
+      else if (sv_v && nc != 0 && sv_rob - rob_head < robid_t'(nc)) sv_v <= 0;
+      else if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && isser(ru[i])) begin sv_v <= 1; sv_rob <= ru[i].rob; end
+      if (trap) vser <= 0;
+      else if (cflush && nc == 0 && rbnc[hi] && !rexc[hi]) vser <= 1;
+      else for (int i = 0; i < CW; i++) if (cv[i] && isser(rb[ROBL'(rob_head + robid_t'(i))])) vser <= 0;
+
       // recovery
       if (cf) begin
-        rat <= amt; fl_head <= fl_chead; rob_tail <= rob_head; lq_tail <= lq_head; sq_tail <= sq_cp; ck_tail <= ck_head;
+        rat <= amt; fl_head <= fl_chead; vfl_head <= vfl_chead; rob_tail <= rob_head; lq_tail <= lq_head; sq_tail <= sq_cp; ck_tail <= ck_head;
       end else if (kill.valid) begin
-        rat <= ck_rat[brd_ck[CKL-1:0]]; fl_head <= ck_fl[brd_ck[CKL-1:0]]; rob_tail <= kill.rob + 1;
+        rat <= ck_rat[brd_ck[CKL-1:0]]; fl_head <= ck_fl[brd_ck[CKL-1:0]]; vfl_head <= ck_vfl[brd_ck[CKL-1:0]]; rob_tail <= kill.rob + 1;
         lq_tail <= ck_lq[brd_ck[CKL-1:0]]; sq_tail <= ck_sq[brd_ck[CKL-1:0]]; ck_tail <= brd_ck + 1;
       end
     end
@@ -597,7 +773,7 @@ module core import ooo_pkg::*; import cvw::*; (
     else if (!iqi_rdy) td_why = 4'd5;
     else if (!iqm_rdy) td_why = 4'd6;
     else if (!iqs_rdy) td_why = 4'd7;
-    else if (!iqf_rdy) td_why = 4'd8;
+    else if (!iqf_rdy || !iqv_rdy || (sv_v && vecw)) td_why = 4'd8;
     else if (lqid_t'(lq_tail - lq_head) > lqid_t'(NLQ - DW)) td_why = 4'd9;
     else if (sqid_t'(sq_tail - sq_head) > sqid_t'(NSQ - DW)) td_why = 4'd10;
     else td_why = 4'd11;                                                          // registers or checkpoints

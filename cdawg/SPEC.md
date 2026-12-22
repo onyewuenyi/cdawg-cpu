@@ -17,7 +17,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 320 integer + 288 FP registers | 512, shared by both | part |
 | 6 ALU, 2 branch | 4 ALU, 2 of them branch | part |
 | Scalar F, D, Zfh, Zfa | 2 FMA pipes (4 cycles), 1 divide/square root | done |
-| 4 x 256-bit vector lanes, vector crypto | all instructions, 128-bit registers, one element per cycle | part |
+| 4 x 256-bit vector lanes, vector crypto | all instructions, 128-bit registers, 2 x 128-bit pipes out of order; uncommon ones one element per cycle | part |
 
 ## Memory
 
@@ -77,6 +77,17 @@ What each change bought:
 - Direction tables of 512 / 1,024 / 2,048 entries: string scan 261,625 / 238,987 / 219,147 cycles, little change elsewhere.
   1,024 is used.
 
+Vector pipes, cycles for the loops in `bench/vec.c` (big core; `bench/run_vec.sh`):
+
+| Loop | Scalar | Vector, one element at a time | Vector pipes |
+|---|---|---|---|
+| daxpy | 16,090 | 252,106 | 8,157 |
+| Float dot product | 31,297 | 160,538 | 8,313 |
+| Copy bytes | 6,286 | 287,811 | 5,758 |
+| Byte differences | 40,826 | 428,166 | 12,044 |
+| Integer matrix | 45,792 | 437,350 | 8,521 |
+| Pixel blend | 32,126 | 369,100 | 5,562 |
+
 ## Two sizes from one source
 
 `rtl/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, a 64-entry ROB instead of 256, 256
@@ -111,7 +122,8 @@ Area, energy and clock speed have not been measured for either.
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.
 2. Zabha, fusion, move/zero elimination, larger predictor, 8-wide.
-3. Fast vector pipes: 128 bits per cycle, out of order. (Correct but serial versions of all vector and vector crypto instructions are done.)
+3. Vector: a second floating-point pipe, 16-bit and reducing floating point, strided and indexed memory at speed. (Two 128-bit out-of-order
+   pipes for the common instructions are done; the rest are correct but serial.)
 4. Hypervisor; with vector, the large missing pieces of RVA23.
 5. Cache hierarchy, then coherence for 4 cores.
 6. Micro-op cache, stack-pointer tracking, data-dependent prefetcher with a constant-time switch.

@@ -1,4 +1,5 @@
 // main.cpp - Verilator harness for the CDAWG core: memory with latency, devices, lock-step checking
+// +vund: vector elements that may be filled with ones keep their value instead, as in Sail
 // usage: Vcdawg_top [+max=N] [+lat=N] [+nocheck] [+stats] [+trace=N] [+sig=file] elf...
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 #include "Vcdawg_top.h"
@@ -52,10 +53,10 @@ static const char* EV[18] = {"I$ misses", "F3 redirects", "D$ misses", "L1 prefe
   "rename cycles", "rename stalled", "no instructions", "ROB full", "IQ full", "", "", "", "L2 misses", "L2 prefetches"};
 
 int main(int argc, char** argv) {
-  u64 maxc = 50000000; int lat = 100; bool nopf = false, check = true, stats = false; long trace = 0; vector<string> elfs; string sig;
+  u64 maxc = 50000000; int lat = 100; bool nopf = false, vund = false, check = true, stats = false; long trace = 0; vector<string> elfs; string sig;
   for (int i = 1; i < argc; i++) { string a = argv[i];
     if (a.rfind("+max=", 0) == 0) maxc = strtoull(&a[5], 0, 0); else if (a.rfind("+lat=", 0) == 0) lat = atoi(&a[5]);
-    else if (a == "+nopf") nopf = true; else if (a == "+nocheck") check = false; else if (a == "+stats") stats = true; else if (a.rfind("+trace=", 0) == 0) trace = atol(&a[7]);
+    else if (a == "+vund") vund = true; else if (a == "+nopf") nopf = true; else if (a == "+nocheck") check = false; else if (a == "+stats") stats = true; else if (a.rfind("+trace=", 0) == 0) trace = atol(&a[7]);
     else if (a.rfind("+sig=", 0) == 0) sig = a.substr(5); else elfs.push_back(a); }
   VerilatedContext ctx; Vcdawg_top t{&ctx}; Iss iss; vector<uint8_t> ram(RAM_SIZE + 64); int fails = 0;
   for (auto& fn : elfs) {
@@ -64,7 +65,7 @@ int main(int argc, char** argv) {
     iss.ram = ram; iss.reset(e.entry);
     struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
     u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0, ier = 0; Plic plic; bool resync = false; int res = -1; string why;
-    t.nopf = nopf; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
+    t.nopf = nopf; t.vund = vund; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
     t.rst = 0;
     while (res < 0) {
@@ -103,7 +104,13 @@ int main(int argc, char** argv) {
       if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += t.ev >> k & 1;
       disp += t.td_n; td[t.td_why] += DW - t.td_n; }
-      for (int k = 0; k < 8; k++) if (t.tr_v >> k & 1) {
+      for (int k = 0; k < 8; k++) {
+        if (t.tr_vs >> k & 1 && check) {                       // a piece of a fast vector store reaches the model's memory in program order
+          u64 a, l; uint8_t d[16]; u32 m = ((uint16_t*)&t.tr_vsm)[k];
+          memcpy(&a, (u32*)&t.tr_vsl + 2 * k, 8); memcpy(&l, (u32*)&t.tr_vsp + 2 * k, 8); memcpy(d, (u32*)&t.tr_vsq + 4 * k, 16);
+          for (int j = 0; j < 16; j++) if (m >> j & 1) iss.wr((a & 63) + j < 64 ? a + j : l + (a & 63) + j - 64, d[j], 1);
+        }
+        if (!(t.tr_v >> k & 1)) continue;
         u64 pc, wd; memcpy(&pc, (u32*)&t.tr_pc + 2 * k, 8); memcpy(&wd, (u32*)&t.tr_wd + 2 * k, 8);
         u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 6 * k & 63); bool rdv = t.tr_rdv >> k & 1;
         inst++; last = cyc;
