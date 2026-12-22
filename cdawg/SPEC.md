@@ -219,6 +219,17 @@ Area, energy and clock speed have not been measured for either.
       arithmetic operations, wrong-path work) and report relative energy per instruction beside cycles for every benchmark. Push to
       `main` once it passes the tests. Needs no EDA tool; see [EDA.md](EDA.md).
 
+## Still to build: more clock gating
+
+Groups, sizes and measurements are in [docs/pilot_report.md](docs/pilot_report.md). All off by default, as the pilot is.
+
+- [ ] Gate groups 1 and 2: the L2 response pipe (4,680 registers), then the vector pipe data with crypto (5,376), whose operands are
+      isolated too. The simplest: they work the same way as the pilot.
+- [ ] Trim the instruction records before gating groups 3 to 5. Each instruction carries a 400-bit record (`uop_t`) down every pipe,
+      including fields that later stages may not need, and the vector pipes hold a second copy of it, about 3,200 registers. Removing
+      that saves area too.
+- [ ] Then gate groups 3 to 5: instruction records in the vector pipes, scalar floating-point pipes, multiply and memory records.
+
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
