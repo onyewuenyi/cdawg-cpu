@@ -111,8 +111,21 @@ module decoder import ooo_pkg::*; (
           end else bad = 1;
         endcase
       end
-      7'b0000111: begin r1 = 1; rd = 1; fd = 1; u.fu = FU_LD; u.msize = f3[1:0]; u.fbox = 1; u.imm = immI; bad = fpill; end
-      7'b0100111: begin r1 = 1; r2 = 1; f2 = 1; u.fu = FU_ST; u.msize = f3[1:0]; u.imm = immS; bad = fpill; end
+      7'b1010111: begin                                                             // vector; legality is checked at the head
+        u.fu = FU_SYS; u.op = 6'(S_VEC);
+        case (f3)
+          3'b111: begin rd = 1; r1 = i[31:30] != 2'b11; r2 = i[31:30] == 2'b10; bad = i[31:30] == 2'b10 && i[29:25] != 0; end
+          3'b100, 3'b110: r1 = 1;
+          3'b010: rd = i[31:26] == 6'h10;
+          3'b101: begin r1 = 1; f1 = 1; end
+          3'b001: begin rd = i[31:26] == 6'h10; fd = 1; end
+          default: ;
+        endcase
+      end
+      7'b0000111, 7'b0100111: if (f3 == 3'd0 || f3 >= 3'd5) begin
+        u.fu = FU_SYS; u.op = 6'(S_VEC); r1 = 1; r2 = i[27:26] == 2'b10;
+      end else if (!i[5]) begin r1 = 1; rd = 1; fd = 1; u.fu = FU_LD; u.msize = f3[1:0]; u.fbox = 1; u.imm = immI; bad = fpill; end
+      else begin r1 = 1; r2 = 1; f2 = 1; u.fu = FU_ST; u.msize = f3[1:0]; u.imm = immS; bad = fpill; end
       7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111: begin
         r1 = 1; r2 = 1; r3 = 1; rd = 1; f1 = 1; f2 = 1; fd = 1; u.fu = FU_FP; bad = fpill; end
       7'b1010011: begin

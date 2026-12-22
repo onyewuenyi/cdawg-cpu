@@ -112,6 +112,13 @@ struct Iss {
     u32 op = i & 0x7f, d = b(i, 11, 7), f3 = b(i, 14, 12), f7 = i >> 25;
     u64 a = x[b(i, 19, 15)], c = x[b(i, 24, 20)], npc = pc + len, r = 0; bool w = true;
     u64 immI = sx(i >> 20, 12), immU = sx(i & 0xfffff000, 32);
+    // vector: results are taken from the RTL; the architecture tests check them
+    if (op == 0x57 || ((op == 7 || op == 0x27) && (f3 == 0 || f3 >= 5))) {
+      bool toint = op == 0x57 && (f3 == 7 || (f3 == 2 && f7 >> 1 == 0x10)), tofp = op == 0x57 && f3 == 1 && f7 >> 1 == 0x10;
+      if (tofp) d += 32;
+      if ((toint || tofp) && d) { x[d] = hv; o.rd = d; o.val = hv; o.ext = true; }
+      pc = npc; return o;
+    }
     switch (op) {
       case 0x37: r = immU; break;
       case 0x17: r = pc + immU; break;

@@ -118,7 +118,8 @@ package ooo_pkg;
   typedef enum logic [3:0] {M_MUL, M_MULH, M_MULHSU, M_MULHU, M_DIV, M_DIVU, M_REM, M_REMU,
                             M_CLMUL, M_CLMULH, M_CLMULR} mdop_t;
   typedef enum logic [3:0] {S_CSRRW, S_CSRRS, S_CSRRC, S_MRET, S_SRET, S_WFI, S_FENCE, S_FENCEI,
-                            S_SFENCE, S_LR, S_SC, S_AMO} sysop_t;
+                            S_SFENCE, S_LR, S_SC, S_AMO,
+                            S_VEC, S_VLD, S_VST} sysop_t;     // vector instruction; its element loads and stores
 
   // instruction leaving the front end
   typedef struct packed {

@@ -21,6 +21,14 @@ module csr import ooo_pkg::*; (
   input  logic        fp_dirty,
   output logic [1:0]  fs,
   output logic [2:0]  frm,
+  output logic [1:0]  vs,                // vector state; the vector CSRs themselves live in the vector unit
+  input  logic        v_dirty,
+  output logic        vcw,
+  output logic [63:0] vcd,
+  input  logic [63:0] vl, vtype,
+  input  logic [6:0]  vstart,
+  input  logic [1:0]  vxrm,
+  input  logic        vxsat,
   output vctx_t       ictx, dctx,        // translation context for fetch and for data
   output logic [63:0] satp,
   output pmpcfg_t     pmpcfg,
@@ -33,7 +41,7 @@ module csr import ooo_pkg::*; (
   output logic [3:0]  irq_cause
 );
   logic        mie_, mpie, sie_, spie, spp, mprv, sum, mxr, tvm, tw, tsr;
-  logic [1:0]  mpp, vs;
+  logic [1:0]  mpp;
   logic [4:0]  fflags;
   logic [63:0] mtvec, stvec, mepc, sepc, mcause, scause, mtval, stval, mscratch, sscratch;
   logic [63:0] medeleg, mcycle, minstret, menvcfg;
@@ -47,9 +55,9 @@ module csr import ooo_pkg::*; (
   wire         stce = menvcfg[63];
   wire  [11:0] mip = (mipsw & {6'h3f, ~stce, 5'h1f}) | {meip, 1'b0, seip, 1'b0, mtip, 1'b0, stce && mtime >= stimecmp, 1'b0, msip, 3'b0};
   localparam logic [11:0] SINT = 12'h222;
-  localparam logic [63:0] MISA = 64'h8000_0000_0014_112f;      // RV64 ABCDFIMSU
+  localparam logic [63:0] MISA = 64'h8000_0000_0014_112f;      // RV64 ABCDFIMSU; V is set once vector floating point exists
 
-  wire [63:0] mstatus = {fs == 2'd3, 26'b0, 1'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 2'b0, fs, mpp, vs, spp, mpie, 1'b0, spie, 1'b0,
+  wire [63:0] mstatus = {fs == 2'd3 || vs == 2'd3, 26'b0, 1'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 2'b0, fs, mpp, vs, spp, mpie, 1'b0, spie, 1'b0,
                          mie_, 1'b0, sie_, 1'b0};
   localparam logic [63:0] SMASK = 64'h8000_0003_000d_e762;
 
@@ -61,6 +69,13 @@ module csr import ooo_pkg::*; (
       12'h001: begin rv = 64'(fflags); illegal = fs == 0; end
       12'h002: begin rv = 64'(frm); illegal = fs == 0; end
       12'h003: begin rv = 64'({frm, fflags}); illegal = fs == 0; end
+      12'h008: begin rv = 64'(vstart); illegal = vs == 0; end
+      12'h009: begin rv = 64'(vxsat); illegal = vs == 0; end
+      12'h00a: begin rv = 64'(vxrm); illegal = vs == 0; end
+      12'h00f: begin rv = 64'({vxrm, vxsat}); illegal = vs == 0; end
+      12'hc20: begin rv = vl; illegal = vs == 0; end
+      12'hc21: begin rv = vtype; illegal = vs == 0; end
+      12'hc22: begin rv = 64'd16; illegal = vs == 0; end
       12'h100: rv = mstatus & SMASK;
       12'h104: rv = 64'(mie & mideleg);
       12'h105: rv = stvec;
@@ -121,6 +136,8 @@ module csr import ooo_pkg::*; (
   assign satp_wr = acc && wen && !illegal && addr == 12'h180;
   assign satp_mch = satp_wr && nv[63:60] != satp[63:60];
   assign rdata = rv;
+  assign vcw = acc && wen && !illegal && addr inside {12'h008, 12'h009, 12'h00a, 12'h00f};
+  assign vcd = nv;
 
   // interrupts: M-level first, then the S-level ones delegated to S
   wire [11:0] pend = mip & mie;
@@ -156,6 +173,7 @@ module csr import ooo_pkg::*; (
       if (acc && wen && !illegal && addr == 12'hb02) iskip <= 1; else if (ninstr != 0) iskip <= 0;
       fflags <= fflags | fp_fl;
       if (fp_dirty) fs <= 2'd3;
+      if (v_dirty || vcw) vs <= 2'd3;
       if (trap) begin
         if (to_s) begin
           sepc <= {trap_pc[63:1], 1'b0}; scause <= {trap_int, 59'b0, cause}; stval <= trap_val;
@@ -173,7 +191,7 @@ module csr import ooo_pkg::*; (
           12'h001: begin fflags <= nv[4:0]; fs <= 2'd3; end
           12'h002: begin frm <= nv[2:0]; fs <= 2'd3; end
           12'h003: begin {frm, fflags} <= nv[7:0]; fs <= 2'd3; end
-          12'h100: begin fs <= nv[14:13]; {mxr, sum} <= nv[19:18]; spp <= nv[8]; spie <= nv[5]; sie_ <= nv[1]; end
+          12'h100: begin fs <= nv[14:13]; vs <= nv[10:9]; {mxr, sum} <= nv[19:18]; spp <= nv[8]; spie <= nv[5]; sie_ <= nv[1]; end
           12'h104: mie <= (mie & ~mideleg) | (nv[11:0] & mideleg);
           12'h105: stvec <= {nv[63:2], 1'b0, nv[0]};
           12'h106: scounteren <= nv[31:0];
@@ -185,7 +203,7 @@ module csr import ooo_pkg::*; (
           12'h144: mipsw[1] <= mideleg[1] ? nv[1] : mipsw[1];
           12'h14d: stimecmp <= nv;
           12'h300: begin
-            fs <= nv[14:13];
+            fs <= nv[14:13]; vs <= nv[10:9];
             {tsr, tw, tvm, mxr, sum, mprv} <= nv[22:17]; if (nv[12:11] != 2'd2) mpp <= nv[12:11];
             spp <= nv[8]; mpie <= nv[7]; spie <= nv[5]; mie_ <= nv[3]; sie_ <= nv[1];
           end

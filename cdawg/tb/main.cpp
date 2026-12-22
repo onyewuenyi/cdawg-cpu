@@ -1,5 +1,5 @@
 // main.cpp - Verilator harness for the CDAWG core: memory with latency, devices, lock-step checking
-// usage: Vcdawg_top [+max=N] [+lat=N] [+nocheck] [+stats] [+trace=N] elf...
+// usage: Vcdawg_top [+max=N] [+lat=N] [+nocheck] [+stats] [+trace=N] [+sig=file] elf...
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 #include "Vcdawg_top.h"
 #include "verilated.h"
@@ -29,7 +29,7 @@ struct Plic {
     else if (o == 0x200000 || o == 0x201000) th[o >> 12 & 1] = v & 7;
     else if (o == 0x200004 || o == 0x201004) busy &= ~(1u << (v & 31)); }
 };
-struct Elf { u64 entry = 0, tohost = 0; };
+struct Elf { u64 entry = 0, tohost = 0, sigb = 0, sige = 0; };
 static bool load_elf(const char* fn, vector<uint8_t>& ram, Elf& e) {
   std::ifstream f(fn, std::ios::binary); vector<char> v((std::istreambuf_iterator<char>(f)), {});
   if (v.size() < 64 || memcmp(v.data(), "\x7f""ELF\x02", 5)) return false;
@@ -44,18 +44,19 @@ static bool load_elf(const char* fn, vector<uint8_t>& ram, Elf& e) {
   for (int i = 0; i < shn; i++) { u64 s = sh + i * 64; if (g(s + 4, 4) != 2) continue;
     u64 off = g(s + 24, 8), sz = g(s + 32, 8), str = g(sh + g(s + 40, 4) * 64 + 24, 8);
     for (u64 k = off; k + 24 <= off + sz && k + 24 <= v.size(); k += 24)
-      if (str + g(k, 4) < v.size() && !strcmp(&v[str + g(k, 4)], "tohost")) e.tohost = g(k + 8, 8); }
+      if (str + g(k, 4) < v.size()) { const char* n = &v[str + g(k, 4)]; u64 a = g(k + 8, 8);
+        if (!strcmp(n, "tohost")) e.tohost = a; else if (!strcmp(n, "begin_signature")) e.sigb = a; else if (!strcmp(n, "end_signature")) e.sige = a; } }
   return true;
 }
 static const char* EV[18] = {"I$ misses", "F3 redirects", "D$ misses", "L1 prefetches", "store forwards", "mispredicts", "order violations", "commit flushes",
   "rename cycles", "rename stalled", "no instructions", "ROB full", "IQ full", "", "", "", "L2 misses", "L2 prefetches"};
 
 int main(int argc, char** argv) {
-  u64 maxc = 50000000; int lat = 100; bool nopf = false, check = true, stats = false; long trace = 0; vector<string> elfs;
+  u64 maxc = 50000000; int lat = 100; bool nopf = false, check = true, stats = false; long trace = 0; vector<string> elfs; string sig;
   for (int i = 1; i < argc; i++) { string a = argv[i];
     if (a.rfind("+max=", 0) == 0) maxc = strtoull(&a[5], 0, 0); else if (a.rfind("+lat=", 0) == 0) lat = atoi(&a[5]);
     else if (a == "+nopf") nopf = true; else if (a == "+nocheck") check = false; else if (a == "+stats") stats = true; else if (a.rfind("+trace=", 0) == 0) trace = atol(&a[7]);
-    else elfs.push_back(a); }
+    else if (a.rfind("+sig=", 0) == 0) sig = a.substr(5); else elfs.push_back(a); }
   VerilatedContext ctx; Vcdawg_top t{&ctx}; Iss iss; vector<uint8_t> ram(RAM_SIZE + 64); int fails = 0;
   for (auto& fn : elfs) {
     std::fill(ram.begin(), ram.end(), 0); Elf e;
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
         else if (a == 0x2000000) msip = (u32)d;
         else if (a >= 0x2004000 && a < 0x2004008) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtimecmp = (mtimecmp & ~m) | (d << s & m); }
         else if (a >= 0x200bff8 && a < 0x200c000) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtime = (mtime & ~m) | (d << s & m); } }
+      if (t.tr_vst && check) iss.wr(t.tr_vsa, t.tr_vsd, 1 << t.tr_vss);
       if (t.st_v && e.tohost && t.st_addr == e.tohost && (t.st_data & 0xffffffff)) {
         u64 d = t.st_data;
         if (t.st_size == 3 && d >> 48 == 0x0101) putchar((int)(d & 255));
@@ -123,6 +125,7 @@ int main(int argc, char** argv) {
       if (res < 0 && cyc > maxc) { res = 4; why = "cycle limit"; }
       t.clk = 1; t.eval(); cyc++; mtime++;
     }
+    if (!sig.empty()) { std::ofstream f(sig); char b[20]; for (u64 a = e.sigb; a < e.sige; a += 8) { snprintf(b, sizeof b, "%016llx\n", iss.rd(a, 8)); f << b; } }
     if (res) { fails++; printf("FAIL %s: %s\n", fn.c_str(), why.c_str()); } else printf("PASS %s cycles=%llu inst=%llu ipc=%.3f\n", fn.c_str(), cyc, inst, (double)inst / cyc);
     if (stats) for (int k = 0; k < 18; k++) if (*EV[k]) printf("  %-18s %10llu\n", EV[k], ev[k]);
     if (stats) {                             // where every dispatch slot went; the shares add up to 100%

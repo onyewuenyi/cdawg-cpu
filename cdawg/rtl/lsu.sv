@@ -48,6 +48,7 @@ module lsu import ooo_pkg::*; (
   // atomics, performed at the head of the reorder buffer
   input  logic               ns_v,
   input  sysop_t             ns_op,
+  input  logic               ns_chk,                // vector access that is only checked, not performed
   input  logic [4:0]         ns_f5,
   input  logic [1:0]         ns_size,
   input  xlen_t              ns_addr, ns_wd,
@@ -88,6 +89,9 @@ module lsu import ooo_pkg::*; (
   output logic               pw_ack,
   output xlen_t              pw_d,
   // committed store leaving the queue (for the test harness)
+  output logic               vs_v,                  // vector element store, for the checking model
+  output xlen_t              vs_a, vs_d,
+  output logic [1:0]         vs_s,
   output logic               dr_v,
   output xlen_t              dr_addr, dr_data,
   output logic [1:0]         dr_size
@@ -218,6 +222,7 @@ module lsu import ooo_pkg::*; (
   // ---------------------------------------------------------------- M1: translation and protection
   // ports: loads, second page of loads, store, second page of the store, atomic
   localparam int TP = 2*NLD + 3;
+  wire ns_isld = ns_op == S_LR || ns_op == S_VLD;
   logic  [TP-1:0]      t_en, t_hit, t_pf, t_af;
   xlen_t [TP-1:0]      t_va, t_pa;
   logic  [TP-1:0][1:0] t_acc;
@@ -240,7 +245,7 @@ module lsu import ooo_pkg::*; (
     end
     t_va[2*NLD] = sm1.a;                               t_acc[2*NLD] = 2'd1;   t_en[2*NLD] = sm1.v;
     t_va[2*NLD+1] = {sm1.a[63:12] + 52'd1, 12'b0};     t_acc[2*NLD+1] = 2'd1; t_en[2*NLD+1] = sm1.v && px(sm1.a, sm1.size);
-    t_va[2*NLD+2] = ns_addr;                           t_acc[2*NLD+2] = ns_op == S_LR ? 2'd0 : 2'd1; t_en[2*NLD+2] = ns_v;
+    t_va[2*NLD+2] = ns_addr;                           t_acc[2*NLD+2] = ns_isld ? 2'd0 : 2'd1; t_en[2*NLD+2] = ns_v;
   end
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
@@ -379,7 +384,7 @@ module lsu import ooo_pkg::*; (
   wire         ns_r  = ns_v && !ns_sent && !ns_tm;            // translated and not yet performed
   assign ns_l = look(ns_pa[63:6]);
   wire ns_bad  = ns_pf || t_af[2*NLD+2] || (ns_pa & ((64'd1 << ns_size) - 64'd1)) != 0 || !is_ram(ns_pa)
-                 || !pmp_ok(ns_pa, ctx.prv, ns_op == S_LR ? 2'd0 : 2'd1, pmpcfg, pmpaddr);
+                 || !pmp_ok(ns_pa, ctx.prv, ns_isld ? 2'd0 : 2'd1, pmpcfg, pmpaddr);
   wire ns_scok = resv_v && resv == ns_pa[63:3];
   assign ns_hitgo = ns_r && !ns_bad && sq_idle && !fill_go && (ns_l.hit || (ns_op == S_SC && !ns_scok));
   always_comb begin
@@ -397,13 +402,13 @@ module lsu import ooo_pkg::*; (
       5'b11100: ns_new = (ns_size == 2 ? a[31:0] < b[31:0] : a < b) ? b : a;
       default:  ns_new = b;                                  // swap, SC
     endcase
-    ns_we = ns_hitgo && (ns_op == S_AMO || (ns_op == S_SC && ns_scok));
+    ns_we = ns_hitgo && (ns_op == S_AMO || (ns_op == S_VST && !ns_chk) || (ns_op == S_SC && ns_scok));
   end
   always_ff @(posedge clk) begin
     ns_done <= ns_r && (ns_hitgo || ns_bad);
     ns_sent <= ns_v && (ns_sent || (ns_r && (ns_hitgo || ns_bad)));
     ns_exc  <= ns_bad;
-    ns_cause <= ns_pf ? (ns_op == S_LR ? 4'd13 : 4'd15) : (ns_op == S_LR ? 4'd5 : 4'd7);   // misaligned atomics are access faults
+    ns_cause <= ns_pf ? (ns_isld ? 4'd13 : 4'd15) : (ns_isld ? 4'd5 : 4'd7);   // misaligned atomics are access faults
     ns_rd   <= ns_op == S_SC ? 64'(!ns_scok) : ns_old;
     if (rst) resv_v <= 0;
     else if (ns_hitgo && ns_op == S_LR) begin resv_v <= 1; resv <= ns_pa[63:3]; end
@@ -431,6 +436,7 @@ module lsu import ooo_pkg::*; (
   logic        nc_v;                            // an atomic wrote memory in the previous cycle
   xlen_t       nc_a;
   logic [1:0]  nc_s;
+  always_ff @(posedge clk) begin vs_v <= ns_we && ns_op == S_VST && !rst; vs_a <= ns_pa; vs_d <= ns_wd; vs_s <= ns_size; end
   always_ff @(posedge clk) begin nc_v <= ns_we && !rst; nc_a <= ns_pa; nc_s <= ns_size; end
   always_comb begin
     viol_v = '0; viol_rob = '0;

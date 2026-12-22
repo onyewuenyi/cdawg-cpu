@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 ROOT := $(abspath ..)
 RTL  := $(ROOT)/src/cvw.sv $(ROOT)/src/ifu/decompress.sv $(ROOT)/src/generic/mux.sv $(addprefix rtl/,ooo_pkg.sv tage_mp.sv ittage.sv frontend.sv decoder.sv \
-        mmu.sv iq.sv exec_units.sv fpunit.sv csr.sv lsu.sv l2.sv core.sv cdawg_top.sv)
+        mmu.sv iq.sv exec_units.sv fpunit.sv csr.sv lsu.sv vec.sv l2.sv core.sv cdawg_top.sv)
 # Wally modules the floating-point pipes use, found by name
 LIBS := $(addprefix -y $(ROOT)/src/,fpu fpu/fma fpu/postproc fpu/fdivsqrt generic generic/flop)
 SF   := $(ROOT)/addins/berkeley-softfloat-3

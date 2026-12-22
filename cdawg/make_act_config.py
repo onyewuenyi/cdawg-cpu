@@ -16,6 +16,37 @@ y = y.replace("name: cvw-rv64gc", "name: cdawg").replace("The rv64gc configurati
                                                          "CDAWG out-of-order core built on Core-V Wally")
 for e in MISSING:
     y = re.sub(rf"^  - \{{ name: {e}, .*\n", "", y, flags=re.M)
+# vector: 128-bit registers, 64-bit elements
+VEC = "Zve32x Zve64x Zvl32b Zvl64b Zvl128b".split()
+y, n = re.subn(r"^(  - \{ name: Zicsr, .*\n)", r"\1" + "".join(f'  - {{ name: {e}, version: "= 1.0.0" }}\n' for e in VEC), y, flags=re.M)
+assert n == 1
+y = y.replace("MSTATUS_VS_LEGAL_VALUES: [0]", """MSTATUS_VS_LEGAL_VALUES: [0, 1, 2, 3]
+  VLEN: 128
+  ELEN: 64
+  SEW_MIN: 8
+  FOLLOW_VTYPE_RESET_RECOMMENDATION: true
+  HW_MSTATUS_VS_DIRTY_UPDATE: precise
+  SUPPORT_FRACTIONAL_LMUL_BEYOND_REQUIRED: "no_unrequired_supported"
+  VILL_SET_ON_RESERVED_VTYPE: true
+  RESERVED_VSET_X0X0_VILL_SET: "always"
+  VECTOR_LS_INDEX_MAX_EEW: "XLEN"
+  VECTOR_FF_UPDATE_PAST_TRIM: "update_none"
+  VECTOR_FF_SEG_EXCEPTION_PARTIAL_LOAD: "no_subsegment_loaded"
+  VECTOR_LS_MISALIGNED_LEGAL: true
+  VECTOR_LOAD_PAST_TRAP: false
+  VECTOR_LOAD_SEG_FF_OVERWRITE_ELEMENTS_AFTER_FAULT: "no_overwrite"
+  VECTOR_LS_SEG_PARTIAL_ACCESS: false
+  LEGAL_VSTART: "1_stride"
+  VECTOR_LS_WHOLEREG_MISALIGNED_LEGAL: true
+  VECTOR_FF_NO_EXCEPTION_TRIM: false
+  RESERVED_VSET_X0X0_VLMAX_CHANGE: "always"
+  RVV_VL_WHEN_AVL_LT_DOUBLE_VLMAX: VLMAX
+  VFREDUSUM_NAN: "no_change"
+  VFREDUSUM_NODE_ROUNDING_BEHAVIOR: "SEW_precision"
+  VFREDUSUM_INACTIVE_NODE_ELEMENT_BEHAVIOR: "additive_identity"
+  VFREDUSUM_FINAL_NODE_ELEMENT_BEHAVIOR: "additive_identity"
+  VSSTATUS_VS_EXISTS: false
+  IMPRECISE_VECTOR_TRAP_SETTABLE: false""")
 for p in PARAMS:
     y = re.sub(rf"^  {p}: .*\n", "", y, flags=re.M)
 if "Sv39" in MISSING:
@@ -32,6 +63,9 @@ for e in MISSING:
     s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )true', r"\1false", s)
     if n != 1:
         print(f"note: {e} not switched off in sail.json ({n} matches)")
+s, n = re.subn(r'"support_level": "Disabled"', '"support_level": "Integer"', s); assert n == 1
+s, n = re.subn(r'"vs_legal_states": "[A-Za-z_]*"', '"vs_legal_states": "ExtContext_FourState"', s); assert n == 1
+s, n = re.subn(r'"vlen_exp": \d+', '"vlen_exp": 7', s); assert n == 1
 for k in ("vendorid", "archid", "impid"):
     s, n = re.subn(rf'"{k}": \d+', f'"{k}": 0', s)
     assert n == 1, k
