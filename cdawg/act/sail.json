@@ -596,7 +596,7 @@
     },
     "F": {
       "mutable_misa": false,
-      "supported": false,
+      "supported": true,
       // When to set mstatus[FS] and mstatus[SD] to 1, as a result of fflags
       // being set. There are three options:
       //
@@ -610,7 +610,7 @@
     },
     "D": {
       "mutable_misa": false,
-      "supported": false
+      "supported": true
     },
     "C": {
       "mutable_misa": false
@@ -832,16 +832,16 @@
       }
     },
     "Zfa": {
-      "supported": false
+      "supported": true
     },
     "Zfbfmin": {
       "supported": false
     },
     "Zfh": {
-      "supported": false
+      "supported": true
     },
     "Zfhmin": {
-      "supported": false
+      "supported": true
     },
     "Zfinx": {
       "supported": false
@@ -856,7 +856,7 @@
       "supported": false
     },
     "Zcd": {
-      "supported": false
+      "supported": true
     },
     "Zcb": {
       "supported": true

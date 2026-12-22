@@ -1,0 +1,69 @@
+# CDAWG target specification and status
+
+The target is the "P870+" v2.0 feature list. This page compares it with the RTL as of 2026-12-21.
+Status: **done**, **part** (exists, smaller or simpler than the target), **todo**, **blocked** (no stable definition or tools).
+
+## Core
+
+| Target | Now | Status |
+|---|---|---|
+| 48-byte fetch, 8-wide decode/rename | 32-byte, 6-wide | part |
+| 8-wide retire | 8-wide | done |
+| 384-entry fused ROB (1,536 only if every entry holds four instructions) | 256 entries, no fusion | part |
+| 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, indirect targets from the BTB only | part |
+| 2K-op micro-op cache, loop streaming | - | todo |
+| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | - | todo |
+| Move and zero elimination, stack-pointer tracking | - | todo |
+| 320 integer + 288 FP registers | 512, shared by both | part |
+| 6 ALU, 2 branch | 4 ALU, 2 of them branch | part |
+| Scalar F, D, Zfh, Zfa | 2 FMA pipes (4 cycles), 1 divide/square root | done |
+| 4 x 256-bit vector lanes, vector crypto | - | todo |
+
+## Memory
+
+| Target | Now | Status |
+|---|---|---|
+| 3 load + 1 store address | 2 load + 1 store address, 2 store data | part |
+| 64-entry load queue, 48-entry store queue | 128 and 64, already larger; kept | done |
+| Store-set prediction, zero-cycle forwarding | PC-indexed wait table, normal forwarding | part |
+| 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
+| L2 up to 8 MB, ECC, shared by 4 coherent cores | 512 KB, private, no ECC | part |
+| TLBs and address translation | - | todo |
+| Stride and stream prefetch | both | done |
+| Data-dependent prefetcher | - | todo |
+
+## ISA and security
+
+Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Checked locally by name.
+
+| Extension | GCC | Sail | Tests | Status |
+|---|---|---|---|---|
+| Zicond | yes | yes | yes | done |
+| V, H, Zabha, Zicfilp, Zicfiss | yes | yes | yes | todo |
+| Zvk* vector crypto | yes | yes | yes | todo, after V |
+| Zkt | n/a | yes | no | todo; integer divide is variable-latency, but Zkt does not cover divide |
+| Zalasr | no | not listed | no | todo, needs a newer assembler |
+| VME | no | not listed | no | **blocked**: task-group charter approved February 2026; no ratified text found |
+| CHERI | no | not listed | no | **blocked** on tools: needs a CHERI compiler and model |
+| Zimte, supervisor domains, CoVE | no | not listed | no | **blocked**: ratification status not confirmed |
+
+## Points to settle
+
+- **Data-dependent prefetching against Zkt.** Such a prefetcher dereferences values that look like pointers, so it can leak
+  secrets from constant-time code (GoFetch, on Apple M-series). It must be off whenever the constant-time mode is on.
+- **CHERI is a different base architecture**, not an add-on: 128-bit registers and pointers, tagged memory and a new ABI.
+  It should be a separate configuration, or be chosen before the register file and caches are resized.
+- **CHI, CXL 3.1 and NVLink Fusion** need licensed specifications or IP and partner hardware to test against.
+  An open coherent bus between cores is achievable here; those links are not.
+- **Zabha, Zicfilp and Zicfiss are not mandatory in RVA23**; the profile lists them as development options.
+- **Clock-dependent targets** (3-cycle L0, power gating) mean nothing until the design is synthesized.
+
+## Order of work
+
+1. Address translation, PMP, a PLIC model, remaining privileged tests; then boot Linux.
+2. Zabha, fusion, move/zero elimination, larger predictor, 8-wide.
+3. Vector, then vector crypto.
+4. Hypervisor; with vector, the large missing pieces of RVA23.
+5. Cache hierarchy, then coherence for 4 cores.
+6. Micro-op cache, stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
+7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point after 1.

@@ -80,12 +80,12 @@ int main(int argc, char** argv) {
       for (int k = 0; k < 18; k++) ev[k] += t.ev >> k & 1;
       for (int k = 0; k < 8; k++) if (t.tr_v >> k & 1) {
         u64 pc, wd; memcpy(&pc, (u32*)&t.tr_pc + 2 * k, 8); memcpy(&wd, (u32*)&t.tr_wd + 2 * k, 8);
-        u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 5 * k & 31); bool rdv = t.tr_rdv >> k & 1;
+        u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 6 * k & 63); bool rdv = t.tr_rdv >> k & 1;
         inst++; last = cyc;
         if (trace > 0) { trace--; fprintf(stderr, "%8llu %016llx %08x x%-2d %016llx\n", cyc, pc, in, rdv ? rdn : 0, rdv ? wd : 0); }
         if (check && res < 0) {
           if (resync) { iss.pc = pc; resync = false; }
-          u64 ep = iss.pc, old[32]; memcpy(old, iss.x, sizeof old); auto o = iss.step(wd);
+          u64 ep = iss.pc, old[64]; memcpy(old, iss.x, sizeof old); auto o = iss.step(wd);
           // compressed HINTs may be expanded to a nop: not writing is the same as writing the old value
           bool rvc = (iss.rd(ep, 2) & 3) != 3; if (rvc && o.rd && !rdv && o.val == old[o.rd]) o.rd = 0;
           if (in == 0x30200073 || in == 0x10200073) resync = true;

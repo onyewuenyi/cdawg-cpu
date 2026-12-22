@@ -1,9 +1,11 @@
-// decoder.sv - RV64IMA_Zba_Zbb_Zbc_Zbs_Zicond_Zicsr_Zifencei decoder (compressed forms are expanded first)
+// decoder.sv - RV64IMAFD_Zfh_Zfa_Zba_Zbb_Zbc_Zbs_Zicond_Zicsr_Zifencei decoder (compressed forms are expanded first)
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module decoder import ooo_pkg::*; (
   input  fbe_t        f,
   input  logic [31:0] i,        // expanded instruction
   input  logic        ill,      // illegal compressed encoding
+  input  logic [1:0]  fs,       // mstatus.FS
+  input  logic [2:0]  frm,
   output uop_t        u
 );
   wire [6:0] op = i[6:0];
@@ -13,15 +15,15 @@ module decoder import ooo_pkg::*; (
   wire [31:0] immS = {{20{i[31]}}, i[31:25], i[11:7]};
   wire [31:0] immB = {{20{i[31]}}, i[7], i[30:25], i[11:8], 1'b0};
   wire [31:0] immU = {i[31:12], 12'b0};
-  logic bad, r1, r2, rd;
+  logic bad, r1, r2, r3, rd, f1, f2, fd, fpill;
+  fpillegal fpl(.i, .fs, .frm, .ill(fpill));
 
   function automatic logic lnk(input logic [4:0] r); return r == 5'd1 || r == 5'd5; endfunction
 
   always_comb begin
-    u = '0; bad = 0; r1 = 0; r2 = 0; rd = 0;
+    u = '0; bad = 0; r1 = 0; r2 = 0; r3 = 0; rd = 0; f1 = 0; f2 = 0; fd = 0;
     u.pc = f.pc; u.instr = i; u.rvc = f.rvc; u.ftq = f.ftq; u.eofs = f.eofs; u.ptaken = f.ptaken; u.ptgt = f.ptgt;
-    u.rs1 = i[19:15]; u.rs2 = i[24:20]; u.rd = i[11:7];
-    u.fu = FU_ALU; u.op = 6'(A_ADD); u.bt = BT_COND;
+        u.fu = FU_ALU; u.op = 6'(A_ADD); u.bt = BT_COND;
     case (op)
       7'b0110111: begin rd = 1; u.useimm = 1; u.imm = immU; end                          // lui: x0 + imm
       7'b0010111: begin rd = 1; u.useimm = 1; u.usepc = 1; u.imm = immU; end             // auipc
@@ -109,6 +111,16 @@ module decoder import ooo_pkg::*; (
           end else bad = 1;
         endcase
       end
+      7'b0000111: begin r1 = 1; rd = 1; fd = 1; u.fu = FU_LD; u.msize = f3[1:0]; u.fbox = 1; u.imm = immI; bad = fpill; end
+      7'b0100111: begin r1 = 1; r2 = 1; f2 = 1; u.fu = FU_ST; u.msize = f3[1:0]; u.imm = immS; bad = fpill; end
+      7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111: begin
+        r1 = 1; r2 = 1; r3 = 1; rd = 1; f1 = 1; f2 = 1; fd = 1; u.fu = FU_FP; bad = fpill; end
+      7'b1010011: begin
+        u.fu = i[31:27] inside {5'b00011, 5'b01011} ? FU_FDIV : FU_FP; bad = fpill;
+        rd = 1; fd = !(i[31:27] inside {5'b10100, 5'b11000, 5'b11100});             // compares, converts and moves to integer
+        r1 = !(i[31:27] == 5'b11110 && i[20]); f1 = !(i[31:27] inside {5'b11010, 5'b11110});   // fli reads nothing
+        r2 = i[31:27] inside {5'b00000, 5'b00001, 5'b00010, 5'b00011, 5'b00100, 5'b00101, 5'b10100}; f2 = 1;
+      end
       7'b0001111: begin u.fu = FU_SYS; u.op = (f3 == 1) ? 6'(S_FENCEI) : 6'(S_FENCE); bad = f3[2:1] != 0 && f3 != 3'd2;
                         if (f3 == 3'd2) bad = 1; end
       7'b0101111: begin
@@ -139,11 +151,13 @@ module decoder import ooo_pkg::*; (
       default: bad = 1;
     endcase
     if (bad || ill || f.flt) begin
-      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? 4'd1 : 4'd2; r1 = 0; r2 = 0; rd = 0;
+      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? 4'd1 : 4'd2; r1 = 0; r2 = 0; r3 = 0; rd = 0;
+      u.imm = f.rvc ? {16'b0, f.instr[15:0]} : f.instr;     // the encoding, for tval
     end
-    if (!r1) u.rs1 = 0;
-    if (!r2) u.rs2 = 0;
-    u.rdv = rd && u.rd != 0;
-    if (!u.rdv) u.rd = 0;
+    u.rs1 = r1 ? {f1, i[19:15]} : '0;
+    u.rs2 = r2 ? {f2, i[24:20]} : '0;
+    u.rs3 = r3 ? {1'b1, i[31:27]} : '0;
+    u.rdv = rd && (fd || i[11:7] != 0);
+    u.rd  = u.rdv ? {fd, i[11:7]} : '0;
   end
 endmodule

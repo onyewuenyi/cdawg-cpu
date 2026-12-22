@@ -21,7 +21,7 @@ module cdawg_top import ooo_pkg::*; (
   output logic [CW-1:0] tr_v, tr_rdv, tr_sync,
   output logic [CW-1:0][63:0] tr_pc, tr_wd,
   output logic [CW-1:0][31:0] tr_instr,
-  output logic [CW-1:0][4:0] tr_rd,
+  output logic [CW-1:0][5:0] tr_rd,
   output logic tr_trap, tr_int,
   output logic [3:0] tr_cause,
   output logic [63:0] tr_tval,

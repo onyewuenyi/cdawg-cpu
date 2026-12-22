@@ -5,10 +5,10 @@
 cd "$(dirname "$0")" || exit 1
 E=../addins/riscv-arch-test/work/cdawg/elfs/rv64i
 SUITES=("$@")
-[ ${#SUITES[@]} -eq 0 ] && SUITES=(I M Zmmul Zaamo Zalrsc Zba Zbb Zbc Zbs Zca Zcb Zicond Zicsr Zicntr Zihpm Zifencei Zihintpause Zihintntl Zbkc Zicclsm)
+[ ${#SUITES[@]} -eq 0 ] && SUITES=(I M Zmmul Zaamo Zalrsc Zba Zbb Zbc Zbs Zca Zcb Zicond Zicsr Zicntr Zihpm Zifencei Zihintpause Zihintntl Zbkc Zicclsm F D Zfh Zfhmin Zfa Zcd)
 OUT=$(mktemp -d)
 for s in "${SUITES[@]}"; do find $E/$s -name '*.elf'; done | sort > "$OUT/list"
-xargs -P 8 -n 4 build/Vcdawg_top +max=3000000 < "$OUT/list" > "$OUT/log" 2>&1
+xargs -P ${JOBS:-8} -n 4 build/Vcdawg_top +max=3000000 < "$OUT/list" > "$OUT/log" 2>&1
 for s in "${SUITES[@]}"; do
   printf '%-12s %4d pass %4d fail\n' "$s" "$(grep -c "^PASS.*/$s/" "$OUT/log")" "$(grep -c "^FAIL.*/$s/" "$OUT/log")"
 done

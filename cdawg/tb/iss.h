@@ -1,4 +1,4 @@
-// iss.h - small RV64IMAC+Zba/Zbb/Zbc/Zbs/Zicond functional model used to check the core's commits.
+// iss.h - small RV64IMAFDC+Zfh/Zfa/Zba/Zbb/Zbc/Zbs/Zicond functional model used to check the core's commits.
 // It fetches, expands and executes independently of the RTL.  Results that depend on timing or on
 // privileged state (CSR reads, device loads) are taken from the RTL; the architecture tests check those.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
@@ -6,14 +6,16 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "fpmodel.h"
 typedef uint64_t u64; typedef int64_t s64; typedef uint32_t u32; typedef int32_t s32;
 typedef unsigned __int128 u128; typedef __int128 s128;
 static const u64 RAM_BASE = 0x80000000ull, RAM_SIZE = 128ull << 20;
 
 struct Iss {
-  std::vector<uint8_t> ram; u64 x[32]; u64 pc; bool resv; u64 raddr;
+  std::vector<uint8_t> ram; u64 x[64]; unsigned fflags; int frm; u64 pc;   // x[32..63] are f0..f31
+  bool resv; u64 raddr;
   Iss() : ram(RAM_SIZE + 64) {}
-  void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; }
+  void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; fflags = 0; frm = 0; }
   bool in(u64 a, int n) const { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
   u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
   void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
@@ -32,6 +34,8 @@ struct Iss {
     u32 lw = b(c, 5, 5) << 6 | b(c, 12, 10) << 3 | b(c, 6, 6) << 2, ld = b(c, 6, 5) << 6 | b(c, 12, 10) << 3;
     switch ((c & 3) << 3 | b(c, 15, 13)) {
       case 0: { u32 n = b(c, 10, 7) << 6 | b(c, 12, 11) << 4 | b(c, 5, 5) << 3 | b(c, 6, 6) << 2; return n ? I(n, 2, 0, p2, 0x13) : 0; }
+      case 1: return I(ld, p1, 3, p2, 7);
+      case 5: return S(ld, p2, p1, 3, 0x27);
       case 2: return I(lw, p1, 2, p2, 3);
       case 3: return I(ld, p1, 3, p2, 3);
       case 4: switch (b(c, 12, 10)) {                                     // Zcb
@@ -67,6 +71,8 @@ struct Iss {
                                 | b(c, 11, 11) << 4 | b(c, 5, 3) << 1, 12), 0);
       case 14: case 15: return B((u32)sx(b(c, 12, 12) << 8 | b(c, 6, 5) << 6 | b(c, 2, 2) << 5 | b(c, 11, 10) << 3 | b(c, 4, 3) << 1, 9), p1, b(c, 13, 13));
       case 16: return I(sh, rd, 1, rd, 0x13);
+      case 17: return I(b(c, 4, 2) << 6 | b(c, 12, 12) << 5 | b(c, 6, 5) << 3, 2, 3, rd, 7);
+      case 21: return S(b(c, 9, 7) << 6 | b(c, 12, 10) << 3, r2, 2, 3, 0x27);
       case 18: return rd ? I(b(c, 3, 2) << 6 | b(c, 12, 12) << 5 | b(c, 6, 4) << 2, 2, 2, rd, 3) : 0;
       case 19: return rd ? I(b(c, 4, 2) << 6 | b(c, 12, 12) << 5 | b(c, 6, 5) << 3, 2, 3, rd, 3) : 0;
       case 20: if (!b(c, 12, 12)) return r2 ? R(0, r2, 0, 0, rd, 0x33) : rd ? I(0, rd, 0, 0, 0x67) : 0;
@@ -97,6 +103,10 @@ struct Iss {
                    if (t) npc = pc + sx(b(i, 31, 31) << 12 | b(i, 7, 7) << 11 | b(i, 30, 25) << 5 | b(i, 11, 8) << 1, 13); w = false; break; }
       case 0x03: { u64 ad = a + immI; int n = 1 << (f3 & 3);
                    if (!in(ad, n)) { o.ext = true; r = hv; } else { r = rd(ad, n); if (f3 < 3) r = sx(r, 8 * n); } break; }
+      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!in(ad, n)) { o.ext = true; r = hv; } else r = n == 8 ? rd(ad, 8) : rd(ad, n) | ~0ull << 8 * n; d += 32; break; }
+      case 0x27: wr(a + sx(f7 << 5 | d, 12), x[32 + b(i, 24, 20)], 1 << f3); w = false; break;
+      case 0x43: case 0x47: case 0x4b: case 0x4f: case 0x53: { bool isint;
+        r = Fp::exec(i, x[32 + b(i, 19, 15)], x[32 + b(i, 24, 20)], x[32 + (i >> 27)], a, frm, fflags, isint); if (!isint) d += 32; break; }
       case 0x23: wr(a + sx(f7 << 5 | d, 12), c, 1 << f3); w = false; break;
       case 0x13: case 0x1b: case 0x33: case 0x3b: {
         bool W = op & 8, im = !(op & 0x20); u64 z = im ? immI : c; int m = W ? 31 : 63; u32 k = f7;
@@ -158,7 +168,11 @@ struct Iss {
             case 24: v = uo < uq ? old : q; break; default: v = uo < uq ? q : old; }
           wr(a, v, n); }
         break; }
-      case 0x73: if (f3) { r = hv; o.ext = true; } else w = false; break;
+      case 0x73: if (f3 && (i >> 20) >= 1 && (i >> 20) <= 3) {        // fflags, frm, fcsr are modelled
+          u32 n = i >> 20, src = b(i, 19, 15); u64 v = f3 & 4 ? src : a, cur = n == 1 ? fflags : n == 2 ? (u64)frm : (u64)frm << 5 | fflags;
+          u64 nv = (f3 & 3) == 1 ? v : (f3 & 3) == 2 ? cur | v : cur & ~v; r = cur;
+          if (n == 1) fflags = nv & 31; else if (n == 2) frm = nv & 7; else { fflags = nv & 31; frm = nv >> 5 & 7; }
+        } else if (f3) { r = hv; o.ext = true; } else w = false; break;
       default: w = false;
     }
     if (w && d) { x[d] = r; o.rd = d; o.val = r; }

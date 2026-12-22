@@ -15,6 +15,42 @@ RRR = """add sub and or xor sll srl sra slt sltu addw subw sllw srlw sraw mul mu
 DIV = "div divu rem remu divw divuw remw remuw".split()
 RR1 = "clz ctz cpop clzw ctzw cpopw sext.b sext.h zext.h orc.b rev8".split()
 out, lab = [], 0
+fr = lambda: f"f{R.randrange(32)}"
+fmt = lambda: R.choice("ssdddh")
+RM = ["", "", "", ", rne", ", rtz", ", rdn", ", rup", ", rmm"]
+SPECIAL = [0, 1 << 63, 0x3ff0000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0x7ff0000000000001, 1, 0xfffffffffffff,
+  0x10000000000000, 0x7fefffffffffffff, 0x3ca0000000000000, 0x41dfffffffc00000, 0x43e0000000000000, 0xffffffff00000000, 0xffffffff80000000,
+  0xffffffff3f800000, 0xffffffff7f800000, 0xffffffff7fc00000, 0xffffffff7f800001, 0xffffffff00000001, 0xffffffff007fffff, 0xffffffff7f7fffff,
+  0xffffffffffff0000, 0xffffffffffff3c00, 0xffffffffffff7c00, 0xffffffffffff7e00, 0xffffffffffff7c01, 0xffffffffffff0001, 0xffffffffffff7bff]
+def fpval():                                                         # special values, near-equal exponents, or noise
+    p = R.random()
+    if p < .35: return R.choice(SPECIAL)
+    if p < .55: return R.getrandbits(1) << 63 | R.randrange(1000, 1060) << 52 | R.getrandbits(52)
+    if p < .75: return 0xffffffff << 32 | R.getrandbits(1) << 31 | R.randrange(110, 145) << 23 | R.getrandbits(23)
+    if p < .90: return 0xffffffffffff << 16 | R.getrandbits(16)
+    return R.getrandbits(64)
+def fpop():
+    p, t, m = R.random(), fmt(), R.choice(RM)
+    if p < .30: e(f"{R.choice(['fadd', 'fsub', 'fmul'])}.{t} {fr()}, {fr()}, {fr()}{m}")
+    elif p < .48: e(f"{R.choice(['fmadd', 'fmsub', 'fnmadd', 'fnmsub'])}.{t} {fr()}, {fr()}, {fr()}, {fr()}{m}")
+    elif p < .53: e(f"fdiv.{t} {fr()}, {fr()}, {fr()}{m}") if R.random() < .6 else e(f"fsqrt.{t} {fr()}, {fr()}{m}")
+    elif p < .60: e(f"{R.choice(['fmin', 'fmax', 'fminm', 'fmaxm', 'fsgnj', 'fsgnjn', 'fsgnjx'])}.{t} {fr()}, {fr()}, {fr()}")
+    elif p < .66: e(f"{R.choice(['feq', 'flt', 'fle', 'fltq', 'fleq'])}.{t} {rd()}, {fr()}, {fr()}")
+    elif p < .70: e(f"fcvt.{R.choice(['w', 'wu', 'l', 'lu'])}.{t} {rd()}, {fr()}{m}")
+    elif p < .74: k = R.choice(['w', 'wu', 'l', 'lu']); e(f"fcvt.{t}.{k} {fr()}, {rr()}{'' if t == 'd' and k[0] == 'w' else m}")
+    elif p < .78: a, b = R.sample("sdh", 2); e(f"fcvt.{a}.{b} {fr()}, {fr()}{m if 'sdh'.index(a) != 1 and not (a == 's' and b == 'h') else ''}")
+    elif p < .81: e(f"{R.choice(['fround', 'froundnx'])}.{t} {fr()}, {fr()}{m}")
+    elif p < .83: e(f"fclass.{t} {rd()}, {fr()}")
+    elif p < .84: e(f"fcvtmod.w.d {rd()}, {fr()}, rtz")
+    elif p < .88: e(f"fmv.{dict(s='x.w', d='x.d', h='x.h')[t]} {rd()}, {fr()}") if R.random() < .5 else e(f"fmv.{dict(s='w.x', d='d.x', h='h.x')[t]} {fr()}, {rr()}")
+    elif p < .89: e(f"fli.{t} {fr()}, {R.choice(['-1.0', 'min', '0.25', '1.5', '256', 'inf', 'nan'])}")
+    elif p < .98:
+        k, n = R.choice([("h", 2), ("w", 4), ("d", 8), ("d", 8)]); o = R.randrange(0, 128); o -= o % n if R.random() < .9 else 0
+        b = "x26" if R.random() < .6 else "sp"
+        e(f"f{R.choice('ls')}{k} {fr()}, {o - (512 if b == 'sp' else 0)}({b})")
+    elif p < .99: e(R.choice([f"frflags {rd()}", f"frcsr {rd()}", f"fsflags {rd()}, {rr()}"]))
+    else: e(f"csrrwi {rd()}, frm, {R.randrange(5)}")
+FPW = R.choice([0, 0, .15, .4, .7])                                  # share of floating-point work in this program
 def e(s): out.append("  " + s)
 def mem():
     sz = R.choice("bhwd"); n = dict(b=1, h=2, w=4, d=8)[sz]
@@ -27,6 +63,7 @@ def mem():
     else: e(f"l{sz}{R.choice(['', 'u']) if sz != 'd' else ''} {rd()}, {off}({base})")
 def op(depth):
     global lab
+    if R.random() < FPW: return fpop()
     p = R.random()
     if p < .38: e(f"{R.choice(RRR)} {rd()}, {rr()}, {rr()}")
     elif p < .46: e(f"addi {rd()}, {rr()}, {R.randrange(-2048, 2048)}")
@@ -54,6 +91,8 @@ _start:
   la x26, data
   la sp, stack""")
 for i, r in enumerate(regs): e(f"li {r}, {R.choice([R.getrandbits(64), R.getrandbits(12), R.getrandbits(32), i])}")
+e("li x5, 0x2000"); e("csrs mstatus, x5")
+for i in range(32): e(f"li x5, {fpval()}"); e(f"fmv.d.x f{i}, x5")
 for i in range(R.randrange(3, 7)):
     e(f"li x27, {R.randrange(5, 40)}"); out.append(f"L{i}:")
     for _ in range(R.randrange(20, 120)): op(0)
@@ -73,5 +112,5 @@ tohost: .dword 0
 .balign 4096
 .space 2048
 data:""")
-for _ in range(1024): print(f"  .dword {R.getrandbits(64)}")
+for _ in range(1024): print(f"  .dword {fpval() if R.random() < .5 else R.getrandbits(64)}")
 print(".space 4096\nstack:")

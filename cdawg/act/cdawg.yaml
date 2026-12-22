@@ -9,6 +9,8 @@ implemented_extensions:
   - { name: I, version: "= 2.1" }
   - { name: A, version: "= 2.1.0" }
   - { name: M, version: "= 2.0" }
+  - { name: F, version: "= 2.2.0" }
+  - { name: D, version: "= 2.2.0" }
   - { name: C, version: "= 2.0" }
   - { name: B, version: "= 1.0.0" }
   - { name: Ziccamoa, version: "= 1.0.0" }
@@ -27,7 +29,11 @@ implemented_extensions:
   - { name: Zalrsc, version: "= 1.0.0" }
   - { name: Za64rs, version: "= 1.0.0" }
   - { name: Za128rs, version: "= 1.0.0" }
+  - { name: Zfa, version: "= 1.0.0" }
+  - { name: Zfh, version: "= 1.0.0" }
+  - { name: Zfhmin, version: "= 1.0.0" }
   - { name: Zca, version: "= 1.0.0" }
+  - { name: Zcd, version: "= 1.0.0" }
   - { name: Zcb, version: "= 1.0.0" }
   - { name: Zba, version: "= 1.0.0" }
   - { name: Zbb, version: "= 1.0.0" }
@@ -59,8 +65,11 @@ params:
   # M params
   MUTABLE_MISA_M: false
   # F params
-  MSTATUS_FS_LEGAL_VALUES: [0]
+  MUTABLE_MISA_F: false
+  HW_MSTATUS_FS_DIRTY_UPDATE: precise
+  MSTATUS_FS_LEGAL_VALUES: [0, 1, 2, 3]
   # D params
+  MUTABLE_MISA_D: false
   # C params
   MUTABLE_MISA_C: false
   # B params

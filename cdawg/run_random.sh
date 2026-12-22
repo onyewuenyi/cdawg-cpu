@@ -4,7 +4,7 @@
 cd "$(dirname "$0")" || exit 1
 F=${1:-1} N=${2:-200} L=${3:-100}; D=$(mktemp -d)
 export D
-seq "$F" $((F + N - 1)) | xargs -P ${JOBS:-8} -I{} sh -c 'python3 tb/randgen.py {} > $D/r{}.S && riscv64-unknown-elf-gcc -march=rv64imac_zicsr_zba_zbb_zbc_zbs_zicond -mabi=lp64 -mcmodel=medany -nostdlib -Wl,-N,--no-warn-rwx-segments -Ttext=0x80000000 -o $D/r{}.elf $D/r{}.S' 
+seq "$F" $((F + N - 1)) | xargs -P ${JOBS:-8} -I{} sh -c 'python3 tb/randgen.py {} > $D/r{}.S && riscv64-unknown-elf-gcc -march=rv64gc_zba_zbb_zbc_zbs_zicond_zfh_zfa -mabi=lp64 -mcmodel=medany -nostdlib -Wl,-N,--no-warn-rwx-segments -Ttext=0x80000000 -o $D/r{}.elf $D/r{}.S' 
 find "$D" -name '*.elf' | xargs -P ${JOBS:-8} -n 8 build/Vcdawg_top +lat="$L" +max=5000000 > "$D/log" 2>&1
 grep -A2 ^FAIL "$D/log" | head -30
 P=$(grep -c ^PASS "$D/log")

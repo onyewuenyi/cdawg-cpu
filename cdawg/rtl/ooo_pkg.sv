@@ -9,7 +9,9 @@ package ooo_pkg;
   localparam int NLD    = 2;           // load pipes
   localparam int NSTD   = 2;           // store-data pipes
   localparam int ROBL   = 8;           // log2 reorder buffer entries
-  localparam int PRL    = 8;           // log2 physical registers
+  localparam int PRL    = 9;           // log2 physical registers, integer and floating point together
+  localparam int NAR    = 64;          // architectural registers: x0-x31, then f0-f31
+  localparam int NFP    = 2;           // floating-point pipes
   localparam int LQL    = 7;           // log2 load queue entries
   localparam int SQL    = 6;           // log2 store queue entries
   localparam int FTQL   = 6;           // log2 fetch target queue entries
@@ -51,7 +53,7 @@ package ooo_pkg;
   endfunction
 
   typedef enum logic [2:0] {BT_COND, BT_JAL, BT_CALL, BT_RET, BT_IND, BT_ICALL} btype_t;
-  typedef enum logic [2:0] {FU_ALU, FU_BR, FU_MUL, FU_DIV, FU_LD, FU_ST, FU_SYS, FU_NONE} fu_t;
+  typedef enum logic [3:0] {FU_ALU, FU_BR, FU_MUL, FU_DIV, FU_LD, FU_ST, FU_SYS, FU_NONE, FU_FP, FU_FDIV} fu_t;
 
   typedef enum logic [5:0] {
     A_ADD, A_SUB, A_SLL, A_SRL, A_SRA, A_SLT, A_SLTU, A_XOR, A_OR, A_AND, A_LINK,
@@ -87,9 +89,9 @@ package ooo_pkg;
     logic         uw;          // zero-extend the low word of rs1 first
     logic         useimm, usepc;
     logic [31:0]  imm;
-    logic [4:0]   rs1, rs2, rd;
+    logic [5:0]   rs1, rs2, rs3, rd;   // bit 5 selects the floating-point registers
     logic         rdv;         // writes rd (rd != x0)
-    preg_t        ps1, ps2, pd, pold;
+    preg_t        ps1, ps2, ps3, pd, pold;
     robid_t       rob;
     lqid_t        lq;
     sqid_t        sq;
@@ -101,6 +103,7 @@ package ooo_pkg;
     btype_t       bt;
     logic [1:0]   msize;
     logic         muns;
+    logic         fbox;        // NaN-box a narrow load
     logic         exc;
     logic [3:0]   cause;
   } uop_t;

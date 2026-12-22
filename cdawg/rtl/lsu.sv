@@ -85,7 +85,8 @@ module lsu import ooo_pkg::*; (
   lst_t         lq_st [NLQ];
   xlen_t        lq_addr [NLQ], lq_pc [NLQ];
   logic [1:0]   lq_size [NLQ];
-  logic         lq_uns [NLQ], lq_rdv [NLQ], lq_fwd [NLQ];
+  logic [1:0]   lq_uns [NLQ];                // {NaN-box, zero-extend}
+  logic         lq_rdv [NLQ], lq_fwd [NLQ];
   preg_t        lq_pd [NLQ];
   robid_t       lq_rob [NLQ];
   sqid_t        lq_sqt [NLQ], lq_src [NLQ], lq_wsq [NLQ];
@@ -110,11 +111,11 @@ module lsu import ooo_pkg::*; (
     d = {ddat[{a[11:6], way, a[5:3] + 3'd1}], ddat[{a[11:6], way, a[5:3]}]};
     return 64'(d >> {a[2:0], 3'b0});
   endfunction
-  function automatic xlen_t ext(input xlen_t d, input logic [1:0] sz, input logic uns);
+  function automatic xlen_t ext(input xlen_t d, input logic [1:0] sz, input logic [1:0] uns);
     case (sz)
-      2'd0: return {{56{d[7]  & ~uns}}, d[7:0]};
-      2'd1: return {{48{d[15] & ~uns}}, d[15:0]};
-      2'd2: return {{32{d[31] & ~uns}}, d[31:0]};
+      2'd0: return {{56{d[7]  & ~uns[0]}}, d[7:0]};
+      2'd1: return {{48{uns[1] | d[15] & ~uns[0]}}, d[15:0]};
+      2'd2: return {{32{uns[1] | d[31] & ~uns[0]}}, d[31:0]};
       default: return d;
     endcase
   endfunction
@@ -152,7 +153,7 @@ module lsu import ooo_pkg::*; (
 
   // ---------------------------------------------------------------- pipeline
   typedef struct packed {
-    logic v, rdv, uns, rp;
+    logic v, rdv; logic [1:0] uns; logic rp;
     lqid_t lq; robid_t rob; preg_t pd; sqid_t sqt; logic [1:0] size; xlen_t a; logic [31:0] imm; xlen_t pc;
   } lp_t;
   lp_t [NLD-1:0] rr, ag, m1;
@@ -167,7 +168,7 @@ module lsu import ooo_pkg::*; (
       i = rp_i[p][LQL-1:0];
       rr[p] <= '{rp_v[p] && !dead(lq_rob[i]) && !rst, lq_rdv[i], lq_uns[i], 1'b1, rp_i[p], lq_rob[i], lq_pd[i], lq_sqt[i],
                  lq_size[i], lq_addr[i], 32'b0, lq_pc[i]};
-      if (rl_v[p]) ag[p] <= '{!dead(rl[p].rob) && !rst, rl[p].rdv, rl[p].muns, 1'b0, rl[p].lq, rl[p].rob, rl[p].pd, rl[p].sq,
+      if (rl_v[p]) ag[p] <= '{!dead(rl[p].rob) && !rst, rl[p].rdv, {rl[p].fbox, rl[p].muns}, 1'b0, rl[p].lq, rl[p].rob, rl[p].pd, rl[p].sq,
                               rl[p].msize, rl_a[p], rl[p].imm, rl[p].pc};
       else begin ag[p] <= rr[p]; ag[p].v <= rr[p].v && !dead(rr[p].rob) && !rst; end
       m1[p] <= ag[p];
@@ -281,7 +282,7 @@ module lsu import ooo_pkg::*; (
   assign ns_hitgo = ns_v && !ns_sent && !ns_bad && sq_idle && !fill_go && (ns_l.hit || (ns_op == S_SC && !ns_scok));
   always_comb begin
     xlen_t a, b;
-    ns_old = ext(rdline(ns_addr, ns_l.way), ns_size, 1'b0);
+    ns_old = ext(rdline(ns_addr, ns_l.way), ns_size, 2'b0);
     a = ns_old; b = ns_size == 2 ? {{32{ns_wd[31]}}, ns_wd[31:0]} : ns_wd;
     case (ns_f5)
       5'b00000: ns_new = a + b;
@@ -428,7 +429,7 @@ module lsu import ooo_pkg::*; (
         logic [LQL-1:0] i;
         i = al[d].lq[LQL-1:0];
         if (al[d].fu == FU_LD) begin
-          lq_v[i] <= 1; lq_st[i] <= L_ISSQ; lq_pc[i] <= al[d].pc; lq_size[i] <= al[d].msize; lq_uns[i] <= al[d].muns;
+          lq_v[i] <= 1; lq_st[i] <= L_ISSQ; lq_pc[i] <= al[d].pc; lq_size[i] <= al[d].msize; lq_uns[i] <= {al[d].fbox, al[d].muns};
           lq_rdv[i] <= al[d].rdv; lq_pd[i] <= al[d].pd; lq_rob[i] <= al[d].rob; lq_sqt[i] <= al[d].sq; lq_fwd[i] <= 0;
         end
         if (al[d].fu == FU_ST) begin sq_av[al[d].sq[SQL-1:0]] <= 0; sq_dv[al[d].sq[SQL-1:0]] <= 0; end

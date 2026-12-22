@@ -6,7 +6,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
   input  redir_kill_t             kill,
   input  logic [NENQ-1:0]         enq_v,
   input  uop_t [NENQ-1:0]         enq,
-  input  logic [NENQ-1:0]         enq_r1, enq_r2,        // operands already available
+  input  logic [NENQ-1:0]         enq_r1, enq_r2, enq_r3, // operands already available
   input  logic [NENQ-1:0][NP-1:0] enq_ports,
   output logic                    ready,                 // room for a full group
   input  logic [NW-1:0]           wk_v,
@@ -16,7 +16,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
   output uop_t [NP-1:0]           iss
 );
   uop_t         q    [N];
-  logic [N-1:0] v, r1, r2;
+  logic [N-1:0] v, r1, r2, r3;
   logic [N-1:0] older [N];                 // older[i][j]: j entered before i
   logic [NP-1:0] ports [N];
   logic [N-1:0] sel [NP];
@@ -26,7 +26,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
     logic [N-1:0] c, taken;
     taken = '0;
     for (int p = 0; p < NP; p++) begin
-      for (int i = 0; i < N; i++) c[i] = v[i] && r1[i] && r2[i] && ports[i][p] && !taken[i] && port_ok[p];
+      for (int i = 0; i < N; i++) c[i] = v[i] && r1[i] && r2[i] && r3[i] && ports[i][p] && !taken[i] && port_ok[p];
       iss_v[p] = |c; iss[p] = '0; sel[p] = '0;
       if (|c)
         for (int i = 0; i < N; i++)
@@ -46,6 +46,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
       for (int w = 0; w < NW; w++) if (wk_v[w]) begin
         if (wk_p[w] == q[i].ps1) r1[i] <= 1;
         if (wk_p[w] == q[i].ps2) r2[i] <= 1;
+        if (wk_p[w] == q[i].ps3) r3[i] <= 1;
       end
       if (kill.valid && younger(q[i].rob, kill.rob)) nv[i] = 0;
     end
@@ -57,7 +58,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
         if (enq_v[e]) begin
           for (int i = 0; i < N; i++)
             if (free[i]) begin
-              q[i] <= enq[e]; r1[i] <= enq_r1[e]; r2[i] <= enq_r2[e]; ports[i] <= enq_ports[e];
+              q[i] <= enq[e]; r1[i] <= enq_r1[e]; r2[i] <= enq_r2[e]; r3[i] <= enq_r3[e]; ports[i] <= enq_ports[e];
               older[i] <= nv;
               for (int j = 0; j < N; j++) if (j != i) older[j][i] <= 0;
               nv[i] = 1; free[i] = 0;
