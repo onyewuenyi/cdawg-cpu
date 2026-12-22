@@ -51,4 +51,5 @@ and `vec`.
 | Total | 20 | 12 |
 
 It is the only block with clock gating so far, switched on with `GATING=1`. Its enable follows the operation down the pipe; vector lanes
-without an element stay off. `clock_gate` wraps Wally's `src/generic/clockgate.sv`.
+without an element stay off. `clock_gate` wraps Wally's `src/generic/clockgate.sv`. Results and
+what to gate next: [pilot_report.md](pilot_report.md).
