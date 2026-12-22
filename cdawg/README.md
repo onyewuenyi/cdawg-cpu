@@ -19,7 +19,7 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Mi
 | Schedulers | 64 integer, 48 memory, 32 store-data, 48 floating-point, oldest-ready-first |
 | Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads, 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |
 | Memory | speculative loads with violation detection and a wait predictor, store forwarding |
-| Translation | 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker |
+| Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker |
 | L1D | 32 KiB 8-way, 16 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
 
@@ -46,7 +46,7 @@ taken from the RTL, so those are covered only by the architecture tests.
 - **Never synthesized.** Everything measured is per clock. Several paths are written for clarity, not frequency: next-fetch
   selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
 - Linux has not been booted.
-- The TLBs have no address-space tags, so every `satp` write flushes them. No Svadu or Svpbmt.
+- No Svadu or Svpbmt.
 - Not yet connected to Wally's uncore; the harness models memory and devices.
 
 ## Roadmap

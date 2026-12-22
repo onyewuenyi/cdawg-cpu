@@ -65,10 +65,18 @@ VM = R.random() < .5                                                 # run in S-
 def remap():                                                         # point a page somewhere else
     a, b = R.sample(regs, 2)
     e(f"la {a}, pt0"); e(f"la {b}, data-2048+{4096 * R.randrange(3)}"); e(f"srli {b}, {b}, 2"); e(f"ori {b}, {b}, 0xcf")
-    e(f"sd {b}, {8 * R.randrange(3)}({a})"); e("sfence.vma")
+    v = 8 * R.randrange(3); e(f"sd {b}, {v}({a})")
+    k = R.randrange(4)                                               # everything, this page, this address space, or both; pt0 belongs to space 1
+    if k & 1: e(f"li {a}, {0x40000000 + 4096 * v // 8}")
+    if k & 2: e(f"li {b}, 1")
+    e(f"sfence.vma {a if k & 1 else 'x0'}, {b if k & 2 else 'x0'}")
+def switch():                                                        # change address space, invalidating nothing
+    a, b, c = R.sample(regs, 3); n = R.randrange(2)
+    e(f"la {a}, {['pt2', 'pt2b'][n]}"); e(f"srli {a}, {a}, 12"); e(f"li {b}, {8 << 60 | (n + 1) << 44}"); e(f"or {a}, {a}, {b}"); e(f"csrw satp, {a}")
 def op(depth):
     global lab
     if VM and R.random() < .004: return remap()
+    if VM and R.random() < .01: return switch()
     if R.random() < FPW: return fpop()
     p = R.random()
     if p < .38: e(f"{R.choice(RRR)} {rd()}, {rr()}, {rr()}")
@@ -102,9 +110,12 @@ if VM:                                                               # x26 sits 
     e("li x5, -1"); e("csrw pmpaddr0, x5"); e("li x5, 0x1f"); e("csrw pmpcfg0, x5")
     def pte(tab, i, tgt, fl): e(f"la x5, {tgt}"); e("srli x5, x5, 2"); e(f"ori x5, x5, {fl}"); e(f"la x6, {tab}"); e(f"sd x5, {8 * i}(x6)")
     pte("pt2", 1, "pt1", 1); pte("pt1", 0, "pt0", 1)
-    e("li x5, 0x200000cf"); e("la x6, pt2"); e("sd x5, 16(x6)")        # 1 GiB identity page over RAM
+    e("li x5, 0x200000ef"); e("la x6, pt2"); e("sd x5, 16(x6)")        # 1 GiB identity page over RAM
+    pte("pt2b", 1, "pt1b", 1); pte("pt1b", 0, "pt0b", 1)
+    e("li x5, 0x200000ef"); e("la x6, pt2b"); e("sd x5, 16(x6)")       # RAM is a global page in both spaces
+    for i in range(3): pte("pt0b", i, f"data-2048+{4096 * R.randrange(3)}", 0xcf)
     for i in range(3): pte("pt0", i, f"data-2048+{4096 * R.randrange(3)}", 0xcf)
-    e("la x5, pt2"); e("srli x5, x5, 12"); e("li x6, 8 << 60"); e("or x5, x5, x6"); e("csrw satp, x5"); e("sfence.vma")
+    e("la x5, pt2"); e("srli x5, x5, 12"); e("li x6, (8 << 60) | (1 << 44)"); e("or x5, x5, x6"); e("csrw satp, x5"); e("sfence.vma")
     e("li x5, 0x1800"); e("csrc mstatus, x5"); e("li x5, 0x800"); e("csrs mstatus, x5"); e("la x5, 9f"); e("csrw mepc, x5"); e("mret"); out.append("9:")
     e("li x26, 0x40000fe0")
 for i in range(32): e(f"li x5, {fpval()}"); e(f"fmv.d.x f{i}, x5")
@@ -128,4 +139,4 @@ tohost: .dword 0
 .space 2048
 data:""")
 for _ in range(1024): print(f"  .dword {fpval() if R.random() < .5 else R.getrandbits(64)}")
-print(".space 4096\nstack:\n.balign 4096\npt0: .space 4096\npt1: .space 4096\npt2: .space 4096")
+print(".space 4096\nstack:\n.balign 4096\npt0: .space 4096\npt1: .space 4096\npt2: .space 4096\npt0b: .space 4096\npt1b: .space 4096\npt2b: .space 4096")

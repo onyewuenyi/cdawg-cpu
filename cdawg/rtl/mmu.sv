@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
   input  logic               clk, rst,
-  input  logic               flush,           // SFENCE.VMA or a write to satp
+  input  tlbf_t              flush,
   input  logic               flush_flt,       // forget anything that could fault, so that a retry walks again
   input  logic               fill_v,
   input  tlbe_t              fill,
@@ -26,7 +26,7 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
                                                                        : (&va[p][63:56] || !(|va[p][63:56]));
         if (!canon) pf[p] = 1;
         else begin
-          for (int i = 0; i < N; i++) if (e[i].v && ((e[i].vpn ^ va[p][56:12]) & ~vmask(e[i].lvl, e[i].nap)) == '0) begin m = e[i]; found = 1; end
+          for (int i = 0; i < N; i++) if (e[i].v && (e[i].g || e[i].asid == ctx.asid) && ((e[i].vpn ^ va[p][56:12]) & ~vmask(e[i].lvl, e[i].nap)) == '0) begin m = e[i]; found = 1; end
           hit[p] = found;
           if (found) begin
             pa[p] = {8'b0, (m.ppn & ~44'(vmask(m.lvl, m.nap))) | (va[p][55:12] & 44'(vmask(m.lvl, m.nap))), va[p][11:0]};
@@ -39,7 +39,12 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
       end
     end
   always_ff @(posedge clk)
-    if (rst || flush) begin wp <= 0; for (int i = 0; i < N; i++) e[i].v <= 0; end
+    if (rst) begin wp <= 0; for (int i = 0; i < N; i++) e[i].v <= 0; end
+    else if (flush.v) begin
+      for (int i = 0; i < N; i++)
+        if ((!flush.va_v || ((e[i].vpn ^ flush.vpn) & ~vmask(e[i].lvl, e[i].nap)) == '0) && (!flush.as_v || (!e[i].g && e[i].asid == flush.asid)))
+          e[i].v <= 0;
+    end
     else begin
       if (flush_flt) for (int i = 0; i < N; i++) if (e[i].flt != 0 || !e[i].a || (e[i].w && !e[i].d)) e[i].v <= 0;
       if (fill_v) begin e[wp] <= fill; wp <= wp + 1; end
@@ -47,7 +52,10 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
 endmodule
 
 module ptw import ooo_pkg::*; (
-  input  logic         clk, rst, flush,
+  input  logic         clk, rst,
+  input  tlbf_t        flush,
+  input  logic         kill,                  // drop the walk in progress: satp is changing
+  input  logic [15:0]  asid,
   input  logic [1:0]   mode,
   input  logic [43:0]  root,
   input  pmpcfg_t      pmpcfg,
@@ -68,6 +76,7 @@ module ptw import ooo_pkg::*; (
   logic [44:0] ivpn, dvpn, vpn;
   logic [2:0]  lvl;
   logic [43:0] base;
+  logic        gl;                            // a global non-leaf entry was passed
   // second level: 512 sets, 4 ways, 4 KiB pages
   tlbe_t       l2 [512][4];
   logic [3:0]  l2v [512];
@@ -76,7 +85,7 @@ module ptw import ooo_pkg::*; (
   tlbe_t       l2e;
   always_comb begin
     l2hit = 0; l2e = '0;
-    for (int w = 0; w < 4; w++) if (l2v[vpn[8:0]][w] && l2[vpn[8:0]][w].vpn == vpn) begin l2hit = 1; l2e = l2[vpn[8:0]][w]; end
+    for (int w = 0; w < 4; w++) if (l2v[vpn[8:0]][w] && l2[vpn[8:0]][w].vpn == vpn && (l2[vpn[8:0]][w].g || l2[vpn[8:0]][w].asid == asid)) begin l2hit = 1; l2e = l2[vpn[8:0]][w]; end
   end
 
   wire [8:0]  idx = 9'(vpn >> (6'(lvl) * 6'd9));
@@ -86,7 +95,7 @@ module ptw import ooo_pkg::*; (
   logic        done, next;
   always_comb begin
     logic pflt;
-    fill = '{1'b1, 2'd0, vpn, m_d[53:10], lvl, m_d[63], m_d[7], m_d[6], m_d[4], m_d[3], m_d[2], m_d[1]};
+    fill = '{1'b1, 2'd0, vpn, m_d[53:10], lvl, m_d[63], m_d[7], m_d[6], m_d[5] | gl, m_d[4], m_d[3], m_d[2], m_d[1], asid};
     done = 0; next = 0; pflt = 0;
     if (st == P_L2 && l2hit) begin done = 1; fill = l2e; end
     if (st == P_WALK) begin
@@ -100,24 +109,27 @@ module ptw import ooo_pkg::*; (
         else next = 1;
         if (pflt) begin done = 1; fill.flt = 2'd1; end
       end
-      if (fill.flt != 0) begin fill.lvl = 0; fill.nap = 0; end
+      if (fill.flt != 0) begin fill.lvl = 0; fill.nap = 0; fill.g = 0; end
     end
   end
-  assign ifill = done && !isd && !flush;
-  assign dfill = done && isd && !flush;
+  assign ifill = done && !isd && !flush.v && !kill;
+  assign dfill = done && isd && !flush.v && !kill;
 
   always_ff @(posedge clk)
-    if (rst || flush) begin
-      st <= P_IDLE; ibusy <= 0; dbusy <= 0; l2r <= 0;
-      for (int i = 0; i < 512; i++) l2v[i] <= '0;
+    if (rst || flush.v || kill) begin
+      st <= P_IDLE; ibusy <= 0; dbusy <= 0;
+      if (rst) l2r <= 0;
+      // by page: one set.  By address space alone: everything, as finding the entries would take a sweep
+      if (rst || (flush.v && !flush.va_v)) for (int i = 0; i < 512; i++) l2v[i] <= '0;
+      else if (flush.v) l2v[flush.vpn[8:0]] <= '0;
     end else begin
       if (ireq_v && !ibusy) begin ibusy <= 1; ivpn <= ireq_va[56:12]; end
       if (dreq_v && !dbusy) begin dbusy <= 1; dvpn <= dreq_va[56:12]; end
       case (st)
         P_IDLE: if (dbusy || ibusy) begin st <= P_L2; isd <= dbusy; vpn <= dbusy ? dvpn : ivpn; end
         P_L2:   if (l2hit) st <= P_IDLE;
-                else begin st <= P_WALK; base <= root; lvl <= 3'd2 + 3'(mode); end
-        default: if (done) st <= P_IDLE; else if (next) begin base <= m_d[53:10]; lvl <= lvl - 1; end
+                else begin st <= P_WALK; gl <= 0; base <= root; lvl <= 3'd2 + 3'(mode); end
+        default: if (done) st <= P_IDLE; else if (next) begin gl <= gl | m_d[5]; base <= m_d[53:10]; lvl <= lvl - 1; end
       endcase
       if (done) begin
         if (isd) dbusy <= 0; else ibusy <= 0;

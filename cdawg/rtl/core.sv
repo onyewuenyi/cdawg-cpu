@@ -44,6 +44,8 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic [1:0]         st_size,
   output logic [63:0]        tr_satp,         // translation state the committing instructions ran under
   output logic [1:0]         tr_prv, tr_dprv,
+  output logic [2:0]         td_n,            // for the stall breakdown: instructions dispatched, and why slots were lost
+  output logic [3:0]         td_why,
   output logic [15:0]        ev
 );
   // ------------------------------------------------------------------ flush controls
@@ -70,17 +72,19 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [1:0]     prv;
   pmpcfg_t        pmpcfg;
   pmpaddr_t       pmpaddr;
-  logic           satp_wr, tlb_flush, iw_v, dw_v, iw_busy, dw_busy, iw_fill, dw_fill, pw_v, pw_ack;
+  tlbf_t          tlb_flush;
+  logic           ic_wait;
+  logic           satp_wr, satp_mch, iw_v, dw_v, iw_busy, dw_busy, iw_fill, dw_fill, pw_v, pw_ack;
   xlen_t          iw_va, dw_va, pw_pa, pw_d;
   tlbe_t          tlb_e;
-  ptw ptw(.clk, .rst, .flush(tlb_flush), .mode(satp[61:60]), .root(satp[43:0]), .pmpcfg, .pmpaddr, .ireq_v(iw_v), .dreq_v(dw_v), .ireq_va(iw_va),
+  ptw ptw(.clk, .rst, .flush(tlb_flush), .kill(satp_wr), .asid(satp[59:44]), .mode(satp[61:60]), .root(satp[43:0]), .pmpcfg, .pmpaddr, .ireq_v(iw_v), .dreq_v(dw_v), .ireq_va(iw_va),
           .dreq_va(dw_va), .ibusy(iw_busy), .dbusy(dw_busy), .ifill(iw_fill), .dfill(dw_fill), .fill(tlb_e), .m_v(pw_v), .m_pa(pw_pa),
           .m_ack(pw_ack), .m_d(pw_d));
   always_ff @(posedge clk) if (rst || cf) begin tr_satp <= satp; tr_prv <= prv; tr_dprv <= dctx.prv; end
   frontend fe(.clk, .rst, .reset_pc, .redir(fe_redir), .ftq_head, .train, .ib_out(ibo), .ib_v(ibv), .ib_pop(ibpop),
               .inval(ic_inval), .req_v(i_v), .req_addr(i_addr), .req_id(i_id), .req_rdy(i_rdy), .rsp_v(ir_v), .rsp_id(ir_id),
               .rsp_data(ir_d), .ctx(ictx), .pmpcfg, .pmpaddr, .tlb_flush, .tlb_fflt(cf), .tlb_fill(iw_fill), .tlb_e,
-              .walk_v(iw_v), .walk_va(iw_va), .ev_icmiss(ev[0]), .ev_f3redir(ev[1]));
+              .walk_v(iw_v), .walk_va(iw_va), .ic_wait, .ev_icmiss(ev[0]), .ev_f3redir(ev[1]));
 
   uop_t [DW-1:0]  du, dq;
   logic [DW-1:0]  dqv;
@@ -351,7 +355,13 @@ module core import ooo_pkg::*; import cvw::*; (
   wire         y_wen = hop == S_CSRRW || hu.instr[19:15] != 0;
   // earlier stores may hold page-table entries, so satp waits for them
   wire         y_csrgo = hu.instr[31:20] != 12'h180 || sq_idle;
-  assign tlb_flush = satp_wr || (yst == Y_EX && hop == S_SFENCE && y_fin && !y_exc);
+  // entries are tagged with the address space, so changing satp invalidates nothing unless the mode changes
+  always_comb begin
+    tlb_flush = '0;
+    if (satp_mch) tlb_flush.v = 1;
+    else if (yst == Y_EX && hop == S_SFENCE && y_fin && !y_exc && hu.instr[31:25] != 7'h0c)
+      tlb_flush = '{1'b1, hu.instr[19:15] != 0, sa[56:12], hu.instr[24:20] != 0, sb[15:0]};
+  end
   wire         head_v = rob_n != 0;
   wire [ROBL-1:0] hi = rob_head[ROBL-1:0];
   assign hu = rb[hi];
@@ -390,7 +400,7 @@ module core import ooo_pkg::*; import cvw::*; (
     .wen(y_wen), .wdata(hu.instr[14] ? 64'(hu.instr[19:15]) : sa), .rdata(csr_rd), .illegal(csr_ill),
     .trap, .trap_int, .trap_cause(trap_int ? irq_cause : rcause[hi]), .trap_pc(hu.pc), .trap_val(trap_int ? '0 : rtval[hi]), .trap_vec,
     .mret(yst == Y_EX && hop == S_MRET && !mret_ill), .sret(yst == Y_EX && hop == S_SRET && !sret_ill), .ret_pc,
-    .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
+    .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
 
   // ------------------------------------------------------------------ commit
   assign irq_take = irq && head_v && !cf && !rdone_a[hi] && yst == Y_IDLE && !io_busy && !io_v;
@@ -554,6 +564,22 @@ module core import ooo_pkg::*; import cvw::*; (
       end
     end
 
+  logic recov;                              // refilling after a squash
+  always_ff @(posedge clk) recov <= !rst && (kill.valid || brd.valid || cf || (recov && !(|dqv)));
+  always_comb begin
+    td_n = '0;
+    if (ren_go) for (int i = 0; i < DW; i++) td_n += 3'(dqv[i]);
+    if (kill.valid || brd.valid || cf || (recov && !(|dqv))) td_why = 4'd1;
+    else if (!(|dqv) || ren_go) td_why = ic_wait ? 4'd2 : 4'd3;                   // instruction cache; fetch bandwidth
+    else if (rob_n > robid_t'(NROB - DW)) td_why = 4'd4;
+    else if (!iqi_rdy) td_why = 4'd5;
+    else if (!iqm_rdy) td_why = 4'd6;
+    else if (!iqs_rdy) td_why = 4'd7;
+    else if (!iqf_rdy) td_why = 4'd8;
+    else if (lqid_t'(lq_tail - lq_head) > lqid_t'(NLQ - DW)) td_why = 4'd9;
+    else if (sqid_t'(sq_tail - sq_head) > sqid_t'(NSQ - DW)) td_why = 4'd10;
+    else td_why = 4'd11;                                                          // registers or checkpoints
+  end
   assign ev[5] = kill.valid; assign ev[6] = |viol_v; assign ev[7] = cf;
   assign ev[8] = ren_go; assign ev[9] = |dqv && !ren_go; assign ev[10] = !(|dqv);
   assign ev[11] = rob_n > robid_t'(NROB - DW); assign ev[12] = !(iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy);

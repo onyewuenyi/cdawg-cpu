@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     std::fill(ram.begin(), ram.end(), 0); Elf e;
     if (!load_elf(fn.c_str(), ram, e)) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
     iss.ram = ram; iss.reset(e.entry);
-    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0};
+    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0;
     u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0, ier = 0; Plic plic; bool resync = false; int res = -1; string why;
     t.nopf = nopf; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
@@ -97,6 +97,7 @@ int main(int argc, char** argv) {
         if (t.st_size == 3 && d >> 48 == 0x0101) putchar((int)(d & 255));
         else if (d & 1) { res = (d & 0xffffffff) == 1 ? 0 : 1; if (res) why = "tohost = " + std::to_string(d & 0xffffffff); } }
       for (int k = 0; k < 18; k++) ev[k] += t.ev >> k & 1;
+      disp += t.td_n; td[t.td_why] += 6 - t.td_n;
       for (int k = 0; k < 8; k++) if (t.tr_v >> k & 1) {
         u64 pc, wd; memcpy(&pc, (u32*)&t.tr_pc + 2 * k, 8); memcpy(&wd, (u32*)&t.tr_wd + 2 * k, 8);
         u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 6 * k & 63); bool rdv = t.tr_rdv >> k & 1;
@@ -121,6 +122,11 @@ int main(int argc, char** argv) {
     }
     if (res) { fails++; printf("FAIL %s: %s\n", fn.c_str(), why.c_str()); } else printf("PASS %s cycles=%llu inst=%llu ipc=%.3f\n", fn.c_str(), cyc, inst, (double)inst / cyc);
     if (stats) for (int k = 0; k < 18; k++) if (*EV[k]) printf("  %-18s %10llu\n", EV[k], ev[k]);
+    if (stats) {                             // where every dispatch slot went; the shares add up to 100%
+      static const char* W[12] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB full", "integer scheduler", "memory scheduler",
+        "store-data scheduler", "FP scheduler", "load queue", "store queue", "registers/checkpoints"};
+      double n = 6.0 * cyc; printf("  -- dispatch slots, %% of %llu cycles x 6\n  %-22s %6.1f\n  %-22s %6.1f\n", cyc, "committed", 100 * inst / n, "wrong path", 100 * (double)(s64)(disp - inst) / n);
+      for (int k = 1; k < 12; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n); }
     fflush(stdout);
   }
   return fails ? 1 : 0;

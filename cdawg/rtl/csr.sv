@@ -25,7 +25,7 @@ module csr import ooo_pkg::*; (
   output logic [63:0] satp,
   output pmpcfg_t     pmpcfg,
   output pmpaddr_t    pmpaddr,           // as the grain makes them read and match
-  output logic        satp_wr,
+  output logic        satp_wr, satp_mch,  // satp written; its mode changes
   output logic [1:0]  prv,
   input  logic        mtip, msip, meip, seip,
   input  logic [63:0] mtime,
@@ -116,9 +116,10 @@ module csr import ooo_pkg::*; (
   // translation context
   wire [1:0] dprv = mprv ? mpp : prv;
   wire [1:0] vm   = satp[61:60];
-  assign ictx = '{satp[63] && prv != 2'd3, prv, 1'b0, 1'b0, vm};
-  assign dctx = '{satp[63] && dprv != 2'd3, dprv, sum, mxr, vm};
+  assign ictx = '{satp[63] && prv != 2'd3, prv, 1'b0, 1'b0, vm, satp[59:44]};
+  assign dctx = '{satp[63] && dprv != 2'd3, dprv, sum, mxr, vm, satp[59:44]};
   assign satp_wr = acc && wen && !illegal && addr == 12'h180;
+  assign satp_mch = satp_wr && nv[63:60] != satp[63:60];
   assign rdata = rv;
 
   // interrupts: M-level first, then the S-level ones delegated to S

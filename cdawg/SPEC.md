@@ -60,8 +60,7 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 
 ## Order of work
 
-1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu, Svpbmt,
-   address-space tags in the TLBs, which are now flushed on every `satp` write.
+1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.
 2. Zabha, fusion, move/zero elimination, larger predictor, 8-wide.
 3. Vector, then vector crypto.
 4. Hypervisor; with vector, the large missing pieces of RVA23.

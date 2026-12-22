@@ -23,10 +23,12 @@ module frontend import ooo_pkg::*; (
   input  vctx_t           ctx,
   input  pmpcfg_t         pmpcfg,
   input  pmpaddr_t        pmpaddr,
-  input  logic            tlb_flush, tlb_fflt, tlb_fill,
+  input  tlbf_t           tlb_flush,
+  input  logic            tlb_fflt, tlb_fill,
   input  tlbe_t           tlb_e,
   output logic            walk_v,
   output logic [63:0]     walk_va,
+  output logic            ic_wait,             // fetch is waiting for the cache or a translation
   output logic            ev_icmiss, ev_f3redir
 );
   // ---------------------------------------------------------------- state
@@ -66,6 +68,7 @@ module frontend import ooo_pkg::*; (
   logic [63:0]     f2_pa;
   tlb #(.N(32), .NP(1)) itlb(.clk, .rst, .flush(tlb_flush), .flush_flt(tlb_fflt), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(f2_v), .va(f2_pc),
     .acc(2'd2), .hit(t_hit), .pf(t_pf), .af(t_af), .pa(f2_pa));
+  assign ic_wait = f2_v && !ihit;
   assign walk_v = f2_v && !t_hit; assign walk_va = f2_pc;
   wire             f2_fpf = t_hit && t_pf;
   wire             f2_flt = t_hit && (t_pf || t_af || !is_ram(f2_pa) || !pmp_ok(f2_pa, ctx.prv, 2'd2, pmpcfg, pmpaddr));

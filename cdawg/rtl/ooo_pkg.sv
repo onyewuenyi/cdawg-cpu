@@ -55,9 +55,12 @@ package ooo_pkg;
   // address translation
   typedef struct packed {
     logic v; logic [1:0] flt;              // flt: 1 the walk ended in a page fault, 2 in an access fault
-    logic [44:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nap, d, a, u, x, w, r;
+    logic [44:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nap, d, a, g, u, x, w, r;
+    logic [15:0] asid;
   } tlbe_t;
-  typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode;} vctx_t;   // mode: Sv39, Sv48, Sv57
+  // invalidate: everything, one page, one address space, or both
+  typedef struct packed {logic v, va_v; logic [44:0] vpn; logic as_v; logic [15:0] asid;} tlbf_t;
+  typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode; logic [15:0] asid;} vctx_t;   // mode: Sv39, Sv48, Sv57
   function automatic logic [44:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
     return nap ? 45'hf : (45'd1 << (6'(lvl) * 6'd9)) - 45'd1;
   endfunction
