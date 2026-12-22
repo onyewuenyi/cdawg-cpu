@@ -100,6 +100,12 @@ Area, energy and clock speed have not been measured for either.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 
+## Still to build: energy counters
+
+- [ ] Count energy events in the simulator (register reads and writes, scheduler wake-ups, cache, TLB and predictor reads,
+      arithmetic operations, wrong-path work) and report relative energy per instruction beside cycles for every benchmark. Push to
+      `cdawg-ooo` once it passes the tests. Needs no EDA tool; see [EDA.md](EDA.md).
+
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.

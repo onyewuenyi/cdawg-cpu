@@ -61,4 +61,5 @@ taken from the RTL, so those are covered only by the architecture tests.
 
 ## Roadmap
 
-See [SPEC.md](SPEC.md) for the full target, what exists, and the order of work.
+See [SPEC.md](SPEC.md) for the full target, what exists, and the order of work, and [EDA.md](EDA.md) for what can be measured
+with and without chip-design tools.
