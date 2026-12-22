@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
       if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); disp = 0; cyc0 = cyc; inst0 = inst; win = 0; }
       if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += t.ev >> k & 1;
-      disp += t.td_n; td[t.td_why] += 6 - t.td_n; }
+      disp += t.td_n; td[t.td_why] += DW - t.td_n; }
       for (int k = 0; k < 8; k++) if (t.tr_v >> k & 1) {
         u64 pc, wd; memcpy(&pc, (u32*)&t.tr_pc + 2 * k, 8); memcpy(&wd, (u32*)&t.tr_wd + 2 * k, 8);
         u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 6 * k & 63); bool rdv = t.tr_rdv >> k & 1;
@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
     if (stats) {                             // where every dispatch slot went; the shares add up to 100%
       static const char* W[12] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB full", "integer scheduler", "memory scheduler",
         "store-data scheduler", "FP scheduler", "load queue", "store queue", "registers/checkpoints"};
-      u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = 6.0 * wc; printf("  -- dispatch slots, %% of %llu cycles x 6\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, "committed", 100 * wi / n, "wrong path", 100 * (double)(s64)(disp - wi) / n);
+      u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = (double)DW * wc; printf("  -- dispatch slots, %% of %llu cycles x %d\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, DW, "committed", 100 * wi / n, "wrong path", 100 * (double)(s64)(disp - wi) / n);
       for (int k = 1; k < 12; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n); }
     fflush(stdout);
   }

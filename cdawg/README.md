@@ -28,6 +28,7 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Mi
     git submodule update --init ../addins/berkeley-softfloat-3   # used by the checking model
     source ../cdawg-env.sh
     make                         # build the simulator (Verilator)
+    make TIER=small              # the 3-wide version, in build-small; run scripts take SIM=build-small/Vcdawg_top
     ./run_tests.sh [suite ...]   # riscv-arch-test, all suites
     ./run_random.sh SEED COUNT LATENCY
     bench/run_mem.sh             # memory kernels, prefetchers on and off

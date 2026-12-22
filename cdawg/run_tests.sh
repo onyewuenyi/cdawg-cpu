@@ -8,7 +8,7 @@ SUITES=("$@")
 [ ${#SUITES[@]} -eq 0 ] && SUITES=($(ls $E/rv64i $E/priv | grep -v ':$'))
 OUT=$(mktemp -d)
 for s in "${SUITES[@]}"; do find $E/*/$s -name '*.elf' 2>/dev/null; done | sort > "$OUT/list"
-xargs -P ${JOBS:-8} -n 4 build/Vcdawg_top +max=3000000 < "$OUT/list" > "$OUT/log" 2>&1
+xargs -P ${JOBS:-8} -n 4 ${SIM:-build/Vcdawg_top} +max=3000000 < "$OUT/list" > "$OUT/log" 2>&1
 for s in "${SUITES[@]}"; do
   printf '%-12s %4d pass %4d fail\n' "$s" "$(grep -c "^PASS.*/$s/" "$OUT/log")" "$(grep -c "^FAIL.*/$s/" "$OUT/log")"
 done

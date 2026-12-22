@@ -221,7 +221,7 @@ module lsu import ooo_pkg::*; (
   logic  [TP-1:0]      t_en, t_hit, t_pf, t_af;
   xlen_t [TP-1:0]      t_va, t_pa;
   logic  [TP-1:0][1:0] t_acc;
-  tlb #(.N(64), .NP(TP)) dtlb(.clk, .rst, .flush(tlb_flush), .flush_flt(cf), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(t_en), .va(t_va), .acc(t_acc),
+  tlb #(.N(NDTLB), .NP(TP)) dtlb(.clk, .rst, .flush(tlb_flush), .flush_flt(cf), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(t_en), .va(t_va), .acc(t_acc),
     .hit(t_hit), .pf(t_pf), .af(t_af), .pa(t_pa));
   function automatic logic px(input xlen_t a, input logic [1:0] sz); return ({1'b0, a[11:0]} + (13'd1 << sz)) > 13'd4096; endfunction
   function automatic logic prot(input xlen_t a, input logic [1:0] acc);           // access fault

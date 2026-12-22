@@ -76,6 +76,23 @@ What each change bought:
 - Direction tables of 512 / 1,024 / 2,048 entries: string scan 261,625 / 238,987 / 219,147 cycles, little change elsewhere.
   1,024 is used.
 
+## Two sizes from one source
+
+`rtl/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, a 64-entry ROB instead of 256, 256
+physical registers instead of 512, and schedulers, queues and predictor tables a quarter to a half the size.
+
+| Cycles | Big | Small |
+|---|---|---|
+| CoreMark | 154,439 | 198,462 |
+| Sort | 202,459 | 217,166 |
+| Tree search | 170,806 | 173,028 |
+| Interpreter | 91,636 | 98,452 |
+| Sieve | 103,815 | 128,501 |
+| Matrix multiply | 46,135 | 65,706 |
+| String scan | 228,535 | 279,142 |
+
+Area, energy and clock speed have not been measured for either.
+
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.

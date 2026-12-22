@@ -209,16 +209,16 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NSTD-1:0]  ss_v;  uop_t [NSTD-1:0] ss_u;
   logic [NLD:0]     ld_block;
   logic             div_ok;
-  iq_split #(.N(24), .NP(NI), .NW(NW)) iqi(.clk, .rst, .want(wt_i), .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3('1),
+  iq_split #(.N(QINT), .NP(NI), .NW(NW)) iqi(.clk, .rst, .want(wt_i), .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3('1),
     .enq_ports(ep_i), .ready(iqi_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
-  iq_split #(.N(32), .NP(NLD+1), .NW(NW)) iqm(.clk, .rst, .want(wt_m), .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r1(em1), .enq_r2('1), .enq_r3('1),
+  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW)) iqm(.clk, .rst, .want(wt_m), .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r1(em1), .enq_r2('1), .enq_r3('1),
     .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
-  iq #(.N(32), .NP(NSTD), .NW(NW)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r1(es1), .enq_r2('1), .enq_r3('1),
+  iq #(.N(QSTD), .NP(NSTD), .NW(NW)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r1(es1), .enq_r2('1), .enq_r3('1),
     .enq_ports(ep_s), .ready(iqs_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
 
   logic [NFP:0]     fs_v;  uop_t [NFP:0]    fs_u;
   logic             fdiv_ok;
-  iq #(.N(48), .NP(NFP+1), .NW(NW)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_f), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3(er3),
+  iq #(.N(QFP), .NP(NFP+1), .NW(NW)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_f), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3(er3),
     .enq_ports(ep_f), .ready(iqf_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
 
   function automatic logic dead(input robid_t r); return cf || (kill.valid && younger(r, kill.rob)); endfunction

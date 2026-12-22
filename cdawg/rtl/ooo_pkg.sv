@@ -3,20 +3,47 @@
 package ooo_pkg;
   // ---- machine width and window ----
   localparam int FH     = 16;          // halfwords in a fetch block (32 bytes)
-  localparam int DW     = 6;           // decode / rename / dispatch width
-  localparam int CW     = 8;           // commit width
   localparam int NALU   = 4;           // integer execution pipes (0,1 also resolve branches; 2 starts divides; 3 multiplies)
   localparam int NLD    = 2;           // load pipes
   localparam int NSTD   = 2;           // store-data pipes
-  localparam int ROBL   = 8;           // log2 reorder buffer entries
-  localparam int PRL    = 9;           // log2 physical registers, integer and floating point together
   localparam int NAR    = 64;          // architectural registers: x0-x31, then f0-f31
   localparam int NFP    = 2;           // floating-point pipes
-  localparam int LQL    = 7;           // log2 load queue entries
-  localparam int SQL    = 6;           // log2 store queue entries
-  localparam int FTQL   = 6;           // log2 fetch target queue entries
-  localparam int CKL    = 6;           // log2 branch checkpoints
   localparam int IBL    = 6;           // log2 instruction buffer entries
+  // Two sizes of the same core.  The pipes are the same; the width and everything that holds instructions differ.
+`ifdef CDAWG_SMALL
+  localparam int DW     = 3;           // decode / rename / dispatch width
+  localparam int CW     = 4;           // commit width
+  localparam int ROBL   = 6;           // log2 reorder buffer entries
+  localparam int PRL    = 8;           // log2 physical registers, integer and floating point together
+  localparam int LQL    = 5;           // log2 load queue entries
+  localparam int SQL    = 4;           // log2 store queue entries
+  localparam int FTQL   = 5;           // log2 fetch target queue entries
+  localparam int CKL    = 4;           // log2 branch checkpoints
+  localparam int QINT   = 8;           // scheduler entries per integer port
+  localparam int QMEM   = 12;          // scheduler entries per memory port
+  localparam int QSTD   = 12;          // store-data scheduler
+  localparam int QFP    = 12;          // floating-point scheduler
+  localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
+  localparam int NDTLB  = 32;          // first-level data TLB
+  localparam int MSL    = 3;           // log2 L1D misses outstanding
+`else
+  localparam int DW     = 6;
+  localparam int CW     = 8;
+  localparam int ROBL   = 8;
+  localparam int PRL    = 9;
+  localparam int LQL    = 7;
+  localparam int SQL    = 6;
+  localparam int FTQL   = 6;
+  localparam int CKL    = 6;
+  localparam int QINT   = 24;
+  localparam int QMEM   = 32;
+  localparam int QSTD   = 32;
+  localparam int QFP    = 48;
+  localparam int TAGEI  = 10;
+  localparam int NDTLB  = 64;
+  localparam int MSL    = 4;
+`endif
+  localparam int NMSHR  = 1 << MSL;
   localparam int NROB   = 1 << ROBL;
   localparam int NPR    = 1 << PRL;
   localparam int NLQ    = 1 << LQL;
@@ -27,8 +54,6 @@ package ooo_pkg;
   localparam int HL     = 200;         // path history bits
   localparam int NS     = 4;           // branch slots per fetch block
   localparam int RASL   = 5;           // log2 return stack entries
-  localparam int NMSHR  = 16;          // L1D misses outstanding
-  localparam int MSL    = 4;
 
   // Queue indices carry a wrap bit so that age can be found by subtraction
   typedef logic [ROBL:0]   robid_t;

@@ -15,7 +15,7 @@ module tage_mp import ooo_pkg::*; (
   input  logic [1:0]       uslot,
   input  logic             utaken, umisp
 );
-  localparam int NT = 6, IDX = 10, TAG = 11, BIDX = 13;
+  localparam int NT = 6, IDX = TAGEI, TAG = 11, BIDX = 13;
   localparam int E  = TAG + 3 + 2;
   function automatic int hlen(input int t);
     case (t) 0: return 6; 1: return 14; 2: return 28; 3: return 56; 4: return 110; default: return HL; endcase
