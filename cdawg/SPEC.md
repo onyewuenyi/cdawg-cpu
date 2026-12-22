@@ -93,7 +93,7 @@ physical registers instead of 512, and schedulers, queues and predictor tables a
 
 Area, energy and clock speed have not been measured for either.
 
-## TODO before merging to main
+## Still to verify
 
 - [ ] Boot Linux on the CDAWG core. Needs a kernel and root filesystem image, built with `linux/` (Buildroot) on a Linux host or
       in Docker. Not attempted yet.
