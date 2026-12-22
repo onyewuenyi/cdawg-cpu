@@ -22,16 +22,17 @@ There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.
 | Folder | Contents |
 |---|---|
 | `rtl/common` | `ooo_pkg`: every size, both cores (`CDAWG_SMALL`), shared types |
-| `rtl/frontend`, `rtl/decode` | fetch and prediction; scalar and vector decode, `vfields.svh` (vector fields and legality) |
-| `rtl/core` | rename, reorder buffer, commit, register files (`core`), schedulers (`iq`), `csr` |
-| `rtl/execute`, `rtl/vector` | integer and scalar FP units; vector pipes and the serial vector engine |
-| `rtl/memory` | load/store unit and L1D, TLB and page walker, L2 |
+| `rtl/fe` | front end: fetch, I-cache, branch prediction, instruction buffer, scalar and vector decode |
+| `rtl/ooo` | out-of-order control: `rename`, `rob`, `iq`, `int_regfile`, `csr`; `core` connects everything and holds the pipes, serial unit and commit |
+| `rtl/ex/int`, `rtl/ex/fp`, `rtl/ex/vec` | integer, floating-point and vector units |
+| `rtl/mem`, `rtl/l2` | `lsu` (pipes and queues), L1 data cache, prefetch and dependence prediction, TLB and page walker; L2 |
 | `tb`, `bench`, `act` | simulator harness and checking model; benchmarks; generated architecture-test configuration |
 | `docs` | [block map](docs/fub_map.md), [baseline](docs/baseline.md) and the files the checks compare with |
 
 ## Rules
 
-- **Before a commit:** lint and smoke. **Before a push:** regress, with a new `SEED=`.
+- **Testing:** make the whole change, however large, then test once. Lint while editing; smoke and cycles when it builds; regress once,
+  with a new `SEED=`, before RTL changes are pushed. Changes to documents need no tests.
 - **A failing check is a finding.** Never delete, skip or loosen a test, an assertion or a known-warnings list to get a pass.
 - **Cycle counts:** a change that should not affect timing must leave `cycles` identical. One that should: measure `+stats` before and
   after, then record new numbers with `UPDATE=1 cdawg/run_cycles.sh` and explain them in SPEC.md.
@@ -45,7 +46,10 @@ There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.
 - Two spaces, lines up to about 140 characters, SPDX header, a first line saying what the file is for.
 - `always_ff` and `always_comb`; give every `always_comb` output a default. Packed structs for what moves down a pipeline.
 - Sizes and shared types go in `ooo_pkg`. A new size needs a value for both cores.
-- A new RTL file has to be added to `RTL` in the Makefile, in compile order.
+- `rtl` is grouped by cluster (folder) and block (one module per file, same name). The Makefile finds new files by itself; only a new
+  package has to be added there.
+- Names are short but say what the block does: `fp_arith_pipe`, not `fpipe`.
+- Make a block its own module when its boundary is small. Keep tightly connected logic together, such as the load and store queues.
 - Comments explain why, briefly. No em dashes in anything written.
 
 ## Traps
