@@ -1,6 +1,7 @@
 // frontend.sv - decoupled front end: branch prediction, 32-byte fetch, instruction alignment
 //   F2  I-cache / BTB / TAGE read out; next fetch address chosen (taken branches cost no bubble).
-//       If the lower half of a line has no taken branch, the upper half is fetched in the same cycle
+//       A block with no taken branch is followed by the next one in the same cycle, unless that is in another page.
+//       The I-cache, BTB and TAGE are banked by address bit 5 (cache tags by bit 6), so both reads go to different banks
 //   F3  find instruction boundaries, verify direct targets, write the instruction buffer
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module frontend import ooo_pkg::*; (
@@ -46,9 +47,8 @@ module frontend import ooo_pkg::*; (
   hist_t           f2_hist;
   logic [BSET-1:0] f2_bset;
 
-  // fetch target queue: prediction state at the start of every block in flight
+  // fetch target queue: prediction state at the start of every fetch in flight, whether one block or two
   hist_t           ftq_hist [NFTQ];
-  logic [58:0]     ftq_blk  [NFTQ];
   logic [RASL-1:0] ftq_rasp [NFTQ];
   logic [63:0]     ftq_rast [NFTQ];
   ftqid_t          ftq_tail;
@@ -62,8 +62,8 @@ module frontend import ooo_pkg::*; (
   logic [2:0]      irep;
   logic            im_v [4], im_sent [4], im_kill [4];
   logic [57:0]     im_line [4];
-  logic            ihit;
-  logic [2:0]      iway;
+  logic            ihit, ihit2;              // hit2: the block after this one
+  logic [2:0]      iway, iway2;
   logic [255:0]    iblk, iblk2;
   logic            t_hit, t_pf;
   logic [63:0]     f2_pa;
@@ -73,11 +73,19 @@ module frontend import ooo_pkg::*; (
   assign walk_v = f2_v && !t_hit; assign walk_va = f2_pc;
   wire             f2_fpf = t_hit && t_pf;
   wire             f2_flt = t_hit && (t_pf || !is_ram(f2_pa) || !pmp_ok(f2_pa, ctx.prv, 2'd2, pmpcfg, pmpaddr));
+  // the next line, in the same page
+  wire  [5:0]      f2_set2 = f2_pc[11:6] + 6'd1;
+  wire  [63:0]     f2_pa2 = {f2_pa[63:12], f2_set2, 6'b0};
+  wire             f2_flt2 = !is_ram(f2_pa2) || !pmp_ok(f2_pa2, ctx.prv, 2'd2, pmpcfg, pmpaddr);
   always_comb begin
     ihit = 0; iway = 0;
     for (int w = 0; w < IW; w++)
       if (t_hit && ival[f2_pc[11:6]][w] && itag[f2_pc[11:6]][w] == f2_pa[63:12]) begin ihit = 1; iway = 3'(w); end
-    iblk = idat[{f2_pc[11:6], iway, f2_pc[5]}]; iblk2 = idat[{f2_pc[11:6], iway, 1'b1}];
+    ihit2 = !f2_pc[5] && ihit; iway2 = iway;
+    if (f2_pc[5] && f2_pc[11:6] != 6'h3f && !f2_flt2)
+      for (int w = 0; w < IW; w++)
+        if (t_hit && ival[f2_set2][w] && itag[f2_set2][w] == f2_pa[63:12]) begin ihit2 = 1; iway2 = 3'(w); end
+    iblk = idat[{f2_pc[11:6], iway, f2_pc[5]}]; iblk2 = idat[{f2_pc[5] ? f2_set2 : f2_pc[11:6], iway2, ~f2_pc[5]}];
     if (f2_flt) begin ihit = 1; iblk = '0; end        // nothing to fetch: deliver a faulting block
   end
 
@@ -150,13 +158,13 @@ module frontend import ooo_pkg::*; (
         cut_tgt = (b.bt == BT_RET) ? ras[rasp] : (it_v && (b.bt == BT_IND || b.bt == BT_ICALL)) ? {{16{it_t[47]}}, it_t} : {{16{b.tgt[47]}}, b.tgt};
       end
     end
-    // nothing taken in the lower half of a line: go on through the upper half in the same cycle
-    if (!cut_v && !f2_pc[5] && ihit && !f2_flt && (ftq_tail - ftq_head) < ftqid_t'(NFTQ - 2)) begin
+    // nothing taken in this block: go on through the next one in the same cycle
+    if (!cut_v && ihit && ihit2 && !f2_flt) begin
       logic ind;
       f2_dual = 1; ind = 0;
       for (int s = 0; s < NS; s++) begin
         btb_t b;
-        b = btb[s][f2_bset | BSET'(1)];
+        b = btb[s][f2_bset + BSET'(1)];
         if (b.v && b.tag == f2_pc[5+BSET +: BTAG] && (b.bt != BT_COND || tpred[1][s]) && (!cut_v || b.ofs < cut_ofs[3:0])) begin
           cut_v = 1; cut_ofs = {1'b1, b.ofs}; cut_bt = b.bt; ind = b.bt == BT_IND || b.bt == BT_ICALL;
           cut_tgt = (b.bt == BT_RET) ? ras[rasp] : {{16{b.tgt[47]}}, b.tgt};
@@ -168,7 +176,7 @@ module frontend import ooo_pkg::*; (
   end
   wire [63:0]      cut_epc = {f2_pc[63:5] + 59'(cut_ofs[4]), cut_ofs[3:0], 1'b0};
 
-  logic        f3_v, f3_go, f3_fix, f3_fixtaken, f3_fixhi;
+  logic        f3_v, f3_go, f3_fix, f3_fixtaken;
   logic [63:0] f3_fixpc, f3_fixepc;
   btype_t      f3_fixbt;
   logic        f2_go;
@@ -181,7 +189,7 @@ module frontend import ooo_pkg::*; (
   btype_t          rec_bt;
   ftqid_t          f3_ftq;
   assign rec_v     = redir.valid | f3_fix;
-  assign rec_ftq   = redir.valid ? redir.ftq : f3_ftq + ftqid_t'(f3_fixhi);
+  assign rec_ftq   = redir.valid ? redir.ftq : f3_ftq;
   assign rec_pc    = redir.valid ? redir.pc : f3_fixpc;
   assign rec_epc   = redir.valid ? redir.epc : f3_fixepc;
   assign rec_bt    = redir.valid ? redir.bt : f3_fixbt;
@@ -231,15 +239,8 @@ module frontend import ooo_pkg::*; (
       end else begin
         if (f3_go) f3_v <= 0;
         if (f2_go) begin
-          f3_v <= 1; ftq_tail <= ftq_tail + (f2_dual ? ftqid_t'(2) : ftqid_t'(1));
-          if (f2_dual) begin
-            ftq_hist[FTQL'(ftq_tail + 1'b1)] <= f2_hist;
-            ftq_blk [FTQL'(ftq_tail + 1'b1)] <= f2_pc[63:5] | 59'd1;
-            ftq_rasp[FTQL'(ftq_tail + 1'b1)] <= rasp;
-            ftq_rast[FTQL'(ftq_tail + 1'b1)] <= ras[rasp];
-          end
+          f3_v <= 1; ftq_tail <= ftq_tail + 1;
           ftq_hist[ftq_tail[FTQL-1:0]] <= f2_hist;
-          ftq_blk [ftq_tail[FTQL-1:0]] <= f2_pc[63:5];
           ftq_rasp[ftq_tail[FTQL-1:0]] <= rasp;
           ftq_rast[ftq_tail[FTQL-1:0]] <= ras[rasp];
         end
@@ -291,7 +292,7 @@ module frontend import ooo_pkg::*; (
     logic [31:0] in;
     logic        e, hi;
     pre_t        d;
-    f3_fix = 0; f3_fixhi = 0; f3_fixpc = '0; f3_fixepc = '0; f3_fixtaken = 0; f3_fixbt = BT_COND;
+    f3_fix = 0; f3_fixpc = '0; f3_fixepc = '0; f3_fixtaken = 0; f3_fixbt = BT_COND;
     em_v = '0; em = '0;
     need = cy_v; h0 = cy_h; p0 = cy_pc; stop = 0;
     for (int h = 0; h < FH2; h++) begin
@@ -300,11 +301,11 @@ module frontend import ooo_pkg::*; (
         if (need) begin e = 1; in = {f3_d[h*16 +: 16], h0}; p = p0; need = 0; hi = 1; end
         else if (f3_d[h*16 +: 2] != 2'b11) e = 1;
         else begin need = 1; h0 = f3_d[h*16 +: 16]; p0 = p; end
-        em[h].flt = f3_flt; em[h].fpf = f3_fpf; em[h].fhi = hi; em[h].instr = in; em[h].rvc = in[1:0] != 2'b11; em[h].pc = p; em[h].ftq = f3_ftq + ftqid_t'(h >= FH); em[h].eofs = 4'(h);
+        em[h].flt = f3_flt; em[h].fpf = f3_fpf; em[h].fhi = hi; em[h].instr = in; em[h].rvc = in[1:0] != 2'b11; em[h].pc = p; em[h].ftq = f3_ftq; em[h].eofs = 4'(h);
         em_v[h] = e;
         if (e) begin d = predecode(in); t = p + d.ofs; end
         if (f3_cv && h == int'(f3_cofs)) begin
-          stop = 1; f3_fixhi = h >= FH;
+          stop = 1;
           f3_fixepc = {f3_pc[63:5] + 59'(h >= FH), 4'(h), 1'b0};
           if (!d.cfi) begin f3_fix = 1; f3_fixpc = f3_fixepc + 64'd2; end    // BTB aliased onto a non-branch
           else begin
@@ -313,7 +314,7 @@ module frontend import ooo_pkg::*; (
           end
         end else if (d.cfi && (d.bt == BT_JAL || d.bt == BT_CALL || d.bt == BT_RET)) begin
           // an unconditional transfer the BTB missed
-          stop = 1; f3_fix = 1; f3_fixtaken = 1; f3_fixbt = d.bt; f3_fixhi = h >= FH;
+          stop = 1; f3_fix = 1; f3_fixtaken = 1; f3_fixbt = d.bt;
           f3_fixpc = d.direct ? t : ftq_rast[f3_ftq[FTQL-1:0]];
           f3_fixepc = {f3_pc[63:5] + 59'(h >= FH), 4'(h), 1'b0};
           em[h].ptaken = 1; em[h].ptgt = f3_fixpc;

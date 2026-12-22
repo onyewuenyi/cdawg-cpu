@@ -180,5 +180,9 @@ module decoder import ooo_pkg::*; (
     u.rs3 = r3 ? {2'b01, i[31:27]} : '0;
     u.rdv = rd && (fd || i[11:7] != 0);
     u.rd  = u.rdv ? {1'b0, fd, i[11:7]} : '0;
+    // register moves, which rename may do by itself: addi rd,rs,0; add with x0, put in rs1; fsgnj.d rd,rs,rs
+    if (op == 7'b0110011 && {f7, f3} == 10'b0 && i[19:15] == 0) begin u.rs1 = u.rs2; u.rs2 = '0; end
+    u.mv = u.rdv && ((op == 7'b0010011 && f3 == 0 && i[31:20] == 0) || (op == 7'b0110011 && {f7, f3} == 10'b0 && u.rs2 == 0)
+                     || (op == 7'b1010011 && {f7, f3} == {7'b0010001, 3'b000} && i[24:20] == i[19:15]));
   end
 endmodule

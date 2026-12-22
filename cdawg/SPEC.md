@@ -9,11 +9,11 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 |---|---|---|
 | 48-byte fetch, 8-wide decode/rename | up to 64-byte, 6-wide | part |
 | 8-wide retire | 8-wide | done |
-| 384-entry fused ROB (1,536 only if every entry holds four instructions) | 256 entries, no fusion | part |
+| 384-entry fused ROB (1,536 only if every entry holds four instructions) | 256 entries, one instruction each | part |
 | 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, 1,024-entry indirect predictor | part |
 | 2K-op micro-op cache, loop streaming | - | todo |
-| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | - | todo |
-| Move and zero elimination, stack-pointer tracking | - | todo |
+| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it | part |
+| Move and zero elimination, stack-pointer tracking | moves and zeroing, integer and FP | part |
 | 320 integer + 288 FP registers | 512, shared by both | part |
 | 6 ALU, 2 branch | 4 ALU, 2 of them branch | part |
 | Scalar F, D, Zfh, Zfa | 2 FMA pipes (4 cycles), 1 divide/square root | done |
@@ -25,7 +25,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 |---|---|---|
 | 3 load + 1 store address | 2 load + 1 store address, 2 store data | part |
 | 64-entry load queue, 48-entry store queue | 128 and 64, already larger; kept | done |
-| Store-set prediction, zero-cycle forwarding | PC-indexed wait table, normal forwarding | part |
+| Store-set prediction, zero-cycle forwarding | PC-indexed store distance with confidence, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
 | L2 up to 8 MB, ECC, shared by 4 coherent cores | 512 KB, private, no ECC | part |
 | 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; one page walker; Sv39/48/57, Svnapot, Svinval | done |
@@ -80,6 +80,21 @@ What each change bought:
 - Direction tables of 512 / 1,024 / 2,048 entries: string scan 261,625 / 238,987 / 219,147 cycles, little change elsewhere.
   1,024 is used.
 
+The next group is for the whole CoreMark program, 184,156 cycles before it and 171,698 after:
+
+- Fetching two blocks that lie in different lines: matrix multiply 46,146 to 36,480 cycles, CoreMark to 179,848.
+- Move and zero elimination: CoreMark to 176,916. It fills schedulers sooner, so ties between ports now go to those without branches.
+- A misprediction claims an entry in two predictor tables, not one: string scan 227,750 to 208,387 (mean of six data sets),
+  CoreMark to 175,635.
+- Loads that do the preceding add: tree search 169,632 to 152,163, interpreter 94,029 to 89,980, CoreMark to 174,502. Sort got
+  *slower*, 197,649 to 202,734 (mean of six): loads now ran ahead of the stores before them, collided a few times, and were then made
+  to wait every time.
+- Waiting only for the store that was hit, and only while waiting pays: CoreMark to 171,698, sort to 190,976.
+
+Tried and left out, because the gain was under 1% almost everywhere: 48-entry memory schedulers (CoreMark 1.1%), 32-entry integer
+schedulers (0.5%), 128 checkpoints (0.9%), a 128-entry fetch queue (none), a 512-entry ROB (matrix multiply 12%, otherwise none).
+Sort's mispredictions come from comparing random data; none of the predictor changes tried reduced them much.
+
 Vector pipes, cycles for the loops in `bench/vec.c` (big core; `bench/run_vec.sh`):
 
 | Loop | Scalar | Vector, one element at a time | Vector pipes |
@@ -98,13 +113,13 @@ physical registers instead of 512, and schedulers, queues and predictor tables a
 
 | Cycles | Big | Small |
 |---|---|---|
-| CoreMark | 154,439 | 198,462 |
-| Sort | 202,459 | 217,166 |
-| Tree search | 170,806 | 173,028 |
-| Interpreter | 91,636 | 98,452 |
-| Sieve | 103,815 | 128,501 |
-| Matrix multiply | 46,135 | 65,706 |
-| String scan | 228,535 | 279,142 |
+| CoreMark | 142,425 | 196,082 |
+| Sort | 189,493 | 209,304 |
+| Tree search | 152,152 | 154,120 |
+| Interpreter | 89,968 | 93,996 |
+| Sieve | 100,716 | 129,278 |
+| Matrix multiply | 36,125 | 65,424 |
+| String scan | 204,307 | 285,375 |
 
 Area, energy and clock speed have not been measured for either.
 
@@ -124,7 +139,7 @@ Area, energy and clock speed have not been measured for either.
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. Fusion, move/zero elimination, larger predictor, 8-wide.
+2. More fusion (pairs with the same destination, compare-branch), larger predictor, 8-wide. (Move elimination and load-address fusion are done.)
 3. Vector: a second floating-point pipe, 16-bit and reducing floating point, strided and indexed memory at speed. (Two 128-bit out-of-order
    pipes for the common instructions are done; the rest are correct but serial.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)

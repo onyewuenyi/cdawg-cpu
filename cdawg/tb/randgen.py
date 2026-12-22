@@ -51,6 +51,7 @@ def fpop():
     elif p < .99: e(R.choice([f"frflags {rd()}", f"frcsr {rd()}", f"fsflags {rd()}, {rr()}"]))
     else: e(f"csrrwi {rd()}, frm, {R.randrange(5)}")
 FPW = R.choice([0, 0, .15, .4, .7])                                  # share of floating-point work in this program
+MVW = R.choice([.02, .1, .3])
 def e(s): out.append("  " + s)
 def mem():
     sz = R.choice("bhwd"); n = dict(b=1, h=2, w=4, d=8)[sz]
@@ -78,6 +79,15 @@ def op(depth):
     if VM and R.random() < .004: return remap()
     if VM and R.random() < .01: return switch()
     if R.random() < FPW: return fpop()
+    if R.random() < MVW:                 # register moves, some of them in bursts: rename handles these by itself
+        for _ in range(R.choice([1, 1, 2, 6])):
+            p = R.random(); a, b = rd(), rr()
+            if p < .55: e(f"mv {a}, {b}")
+            elif p < .65: e(f"mv {b}, {b}")
+            elif p < .75: e(f"li {a}, 0")
+            elif p < .85: e(f"add {a}, {b}, x0")
+            else: b = fr(); e(f"fmv.d {fr()}, {b}")
+        return
     p = R.random()
     if p < .38: e(f"{R.choice(RRR)} {rd()}, {rr()}, {rr()}")
     elif p < .46: e(f"addi {rd()}, {rr()}, {R.randrange(-2048, 2048)}")

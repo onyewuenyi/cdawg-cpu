@@ -109,7 +109,8 @@ module iq_split import ooo_pkg::*; #(parameter int N = 16, NENQ = DW, NP = 4, NW
 );
   logic [NP-1:0][NENQ-1:0]    ev;
   logic [NP-1:0][$clog2(N):0] cnt;
-  // steering: the least occupied queue that can execute it; dispatch waits only if an instruction has no room
+  // steering: the least occupied queue that can execute it, the highest of equals (the integer ports that take branches are the
+  // lowest); dispatch waits only if an instruction has no room
   always_comb begin
     logic [NP-1:0][$clog2(N)+1:0] c;
     ev = '0; ready = 1;
@@ -117,7 +118,7 @@ module iq_split import ooo_pkg::*; #(parameter int N = 16, NENQ = DW, NP = 4, NW
     for (int e = 0; e < NENQ; e++) if (want[e]) begin
       int b;
       b = -1;
-      for (int p = 0; p < NP; p++) if (enq_ports[e][p] && (b < 0 || c[p] < c[b])) b = p;
+      for (int p = NP-1; p >= 0; p--) if (enq_ports[e][p] && (b < 0 || c[p] < c[b])) b = p;
       if (b >= 0) begin
         if (c[b] >= ($clog2(N)+2)'(N)) ready = 0;
         ev[b][e] = 1; c[b] = c[b] + 1;

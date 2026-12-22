@@ -8,7 +8,7 @@ module tage_mp import ooo_pkg::*; (
   input  logic             clk, rst,
   input  logic [63:0]      rpc,                // block to predict next cycle
   input  hist_t            rhist,
-  output logic [1:0][NS-1:0] pred,           // [1]: the other half of the line, when rpc is the lower half
+  output logic [1:0][NS-1:0] pred,           // [1]: the block after rpc
   input  logic             uv,                 // train one branch
   input  logic [63:0]      upc,
   input  hist_t            uhist,
@@ -29,7 +29,9 @@ module tage_mp import ooo_pkg::*; (
     fold &= (16'd1 << w) - 16'd1;
   endfunction
   function automatic logic [IDX-1:0] fidx(input logic [63:0] pc, input hist_t h, input int t);
-    return pc[5 +: IDX] ^ pc[5+IDX +: IDX] ^ IDX'(pc[63:5] >> (t+1)) ^ IDX'(fold(h, hlen(t), IDX));
+    logic [IDX-1:0] f;
+    f = IDX'(fold(h, hlen(t), IDX));
+    return {(IDX-1)'(pc[6 +: IDX] ^ pc[6+IDX +: IDX] ^ IDX'(pc[63:6] >> (t+1))) ^ f[IDX-1:1], pc[5] ^ f[0]};
   endfunction
   function automatic logic [TAG-1:0] ftag(input logic [63:0] pc, input hist_t h, input int t);
     return pc[5 +: TAG] ^ pc[5+TAG +: TAG] ^ TAG'(fold(h, hlen(t), TAG)) ^ TAG'(fold(h, hlen(t), TAG-1) << 1);
@@ -37,7 +39,7 @@ module tage_mp import ooo_pkg::*; (
 
   logic [E-1:0]   tab [NT][NS << IDX];
   logic [1:0]     base [NS << BIDX];
-  // the two halves of a line differ only in the lowest index bit, so two single-ported banks can serve both
+  // consecutive blocks differ in the lowest index bit, which mixes in only the history they share, so two single-ported banks can serve both
   logic [IDX-1:0] ri [2][NT], ui [NT];
   logic [TAG-1:0] rt [2][NT], ut [NT];
   logic [BIDX-1:0] rb [2];
@@ -46,8 +48,8 @@ module tage_mp import ooo_pkg::*; (
 
   always_ff @(posedge clk) begin
     for (int k = 0; k < 2; k++) begin
-      for (int t = 0; t < NT; t++) begin ri[k][t] <= fidx(rpc | 64'(k << 5), rhist, t); rt[k][t] <= ftag(rpc | 64'(k << 5), rhist, t); end
-      rb[k] <= rpc[5 +: BIDX] | BIDX'(k);
+      for (int t = 0; t < NT; t++) begin ri[k][t] <= fidx(rpc + 64'(k << 5), rhist, t); rt[k][t] <= ftag(rpc + 64'(k << 5), rhist, t); end
+      rb[k] <= rpc[5 +: BIDX] + BIDX'(k);
     end
   end
   always_comb
@@ -88,7 +90,7 @@ module tage_mp import ooo_pkg::*; (
       for (int i = 0; i < (NS << BIDX); i++) base[i] <= 2'd1;
       for (int t = 0; t < NT; t++) for (int i = 0; i < (NS << IDX); i++) tab[t][i] <= '0;
     end else if (uv) begin
-      logic done, any;
+      logic done, any, one;
       lfsr <= {lfsr[6:0], lfsr[7] ^ lfsr[5] ^ lfsr[4] ^ lfsr[3]};
       if (uhit) begin
         logic [2:0] c; logic [1:0] u;
@@ -109,9 +111,9 @@ module tage_mp import ooo_pkg::*; (
         if (utaken && b != 3) b = b + 1; else if (!utaken && b != 0) b = b - 1;
         base[{uslot, upc[5 +: BIDX]}] <= b;
       end
-      // a misprediction claims a not-useful entry in a table with longer history
+      // a misprediction claims a not-useful entry in each of two tables with longer histories, which learns faster than one
       if (umisp) begin
-        done = 0; any = 0;
+        done = 0; any = 0; one = 0;
         for (int t = 0; t < NT; t++)
           if ((!uhit || t > int'(uprov)) && ue[t][1:0] == 0) any = 1;
         for (int t = 0; t < NT; t++)
@@ -120,7 +122,7 @@ module tage_mp import ooo_pkg::*; (
             else if (ue[t][1:0] == 0) begin
               if (!(lfsr[1:0] == 0 && t < NT-1 && ue[(t+1) % NT][1:0] == 0)) begin  // sometimes skip ahead
                 tab[t][{uslot, ui[t]}] <= {ut[t], utaken ? 3'd4 : 3'd3, 2'd0};
-                done = 1;
+                done = one; one = 1;
               end
             end
           end

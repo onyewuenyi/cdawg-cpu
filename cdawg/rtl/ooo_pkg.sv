@@ -51,6 +51,8 @@ package ooo_pkg;
   localparam int NDTLB  = 64;
   localparam int MSL    = 4;
 `endif
+  localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
+  localparam int NMVL   = 5;           // log2 eliminated moves in flight
   localparam int NMSHR  = 1 << MSL;
   localparam int NROB   = 1 << ROBL;
   localparam int NPR    = 1 << PRL;
@@ -167,6 +169,9 @@ package ooo_pkg;
     logic [63:0]  pc;
     logic [31:0]  instr;       // expanded instruction, for CSR fields and tracing
     logic         rvc;
+    logic         mv;          // a register move; after rename: one that was done by renaming alone
+    logic         smr;         // holds a shared register until it commits
+    logic [1:0]   ash;         // a load that does the preceding add itself: address = ps1 + (ps5 << ash) + imm; uw: ps5 is a 32-bit value
     fu_t          fu;
     logic [5:0]   op;          // aluop_t, mdop_t, sysop_t, or branch funct3
     logic         w;           // 32-bit operation
