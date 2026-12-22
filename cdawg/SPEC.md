@@ -208,9 +208,10 @@ Area, energy and clock speed have not been measured for either.
 
 ## Still to verify
 
-- [ ] Boot Linux on the CDAWG core. Needs a kernel and root filesystem image, built with `linux/` (Buildroot) on a Linux host or
-      in Docker. The simulator side is done and tested with a small firmware (`run_linux.sh test`): images, device tree, serial port,
-      timer and external interrupts in supervisor mode. Linux itself not attempted yet.
+- [x] Boot Linux on the CDAWG core. Linux 6.18.70 with OpenSBI 1.8.1 and a BusyBox shell boots, logs in and runs a command on both
+      cores, every instruction checked against the model: big 23,793,233 cycles (7.5 minutes to simulate), small 26,533,814 (5.5).
+      Built by `linux/build_image.sh`, run by `run_linux.sh linux/image`. No change to the core was needed. Not covered: more than
+      one core, storage or network devices, long workloads, and Wally's own Buildroot image.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 
@@ -233,7 +234,7 @@ Groups, sizes and measurements are in [docs/pilot_report.md](docs/pilot_report.m
 
 ## Order of work
 
-1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
+1. Done: boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
 2. More fusion (pairs with the same destination, compare-branch), and a study of which branches mispredict. (Move elimination, load-address
    fusion, two taken branches per cycle and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)

@@ -6,9 +6,9 @@ Both work. Everything needed is in the repository except the tools, which each m
 |---|---|---|
 | Environment | `source cdawg-env.sh` | adapt `cdawg-env.sh`, or set `WALLY`, `RISCV` and `PATH` the same way |
 | Tools | Homebrew, linked from `.toolchain/bin` | install them in the session; `.toolchain/` is not in git |
-| Building the Linux image | needs Docker, and ties up the machine | Buildroot runs directly, so Docker may not be needed |
+| Building the Linux image | `linux/build_image.sh`, needs Docker | the same, if the session has Docker |
 | Claude's memory notes | kept on that machine | not available; the rules are in `CLAUDE.md` and `cdawg/CLAUDE.md` |
-| Best for | everyday core work | the Linux boot and other long builds |
+| Best for | everyday core work | long builds and regressions |
 
 ## Setting up a new machine
 
@@ -19,28 +19,16 @@ Both work. Everything needed is in the repository except the tools, which each m
 4. Run `make -C cdawg smoke` before changing anything, to confirm the setup works, and `make -C cdawg cycles`, whose numbers must match.
 5. Start Claude Code at the repository root, not in `cdawg/`: the shared settings, permissions and lint hook load only from there.
 
-## Booting Linux: what to expect in the cloud
+## Booting Linux
 
-- **Network:** Buildroot downloads from many sites, so the session's network settings must allow that.
-- **Time and disk:** it is a long build that takes many gigabytes. Check the session's limits, and save the finished image somewhere
-  permanent.
-- **Simulator:** ready. `cdawg/run_linux.sh folder` boots `fw_jump.bin` and `Image` from a folder with `cdawg/linux/cdawg.dts`, logs in and
-  runs a command. `cdawg/run_linux.sh test` checks the same path in seconds with a small firmware. Needs `dtc`.
-- **Speed:** about 50,000 cycles per second on the Mac used so far (measured), so a boot probably takes hours (estimate). The debug
-  options in Wally's `linux.config` (`DEBUG_PAGEALLOC`, `DEBUG_VM` and others) make it longer. `Image` must stay under 32 MiB.
+1. `cdawg/linux/build_image.sh` builds `fw_jump.bin` and `Image` into `cdawg/linux/image` (not in git) in a Docker container limited to
+   4 CPUs. It downloads about 160 MB of sources and Debian's cross compiler, and took 98 seconds the first time.
+2. `cdawg/run_linux.sh linux/image` boots it, logs in and runs a command: 7.5 minutes on the big core, 5.5 on the small one
+   (`SIM=build-small/Vcdawg_top`), with every instruction checked. Needs `dtc`.
 
-Prompt to start the session:
-
-```text
-Repo: onyewuenyi/cdawg-cpu, branch main. Read CLAUDE.md, cdawg/CLAUDE.md, cdawg/SESSIONS.md, cdawg/README.md and cdawg/SPEC.md first.
-
-Goal: boot Linux on the CDAWG core in simulation.
-1. Set up the tools and submodules as in cdawg/SESSIONS.md. Build cdawg/ and run run_random.sh and
-   bench/run_kernels.sh to confirm the setup works before changing anything.
-2. Build fw_jump.bin and Image from linux/ with Buildroot (wally_defconfig).
-3. Boot them with cdawg/run_linux.sh and fix what breaks. Every instruction is checked against the model unless OPTS=+nocheck.
-4. Rebuild the architecture tests (see cdawg/README.md). All 4,591 must still pass.
-```
+`cdawg/run_linux.sh test` checks the boot path in seconds with a small firmware. To boot Wally's own Buildroot image (`linux/`) instead, put
+its `fw_jump.bin` and `Image` in a folder and name that. It has not been tried; its debug options make it slower, and `Image` must
+stay under 32 MiB.
 
 ## Switching between sessions
 

@@ -20,8 +20,9 @@ simulated memory system. They compare work per clock only: CDAWG's clock speed, 
 entries. Both sizes pass all 1,132 RISC-V architecture tests built for this core, and every instruction is also checked against an
 independent model while randomly generated programs run.
 
-**Not yet:** Linux has not been booted on CDAWG, and it is not connected to Wally's peripherals, so it runs only in simulation. The
-vector and hypervisor extensions and multiple cores are planned.
+**Linux:** boots to a shell in simulation, with every instruction checked against a model.
+
+**Not yet:** CDAWG is not connected to Wally's peripherals, so it runs only in simulation. Multiple cores are planned.
 
 Start with [cdawg/README.md](cdawg/README.md) to build and run it, and [cdawg/SPEC.md](cdawg/SPEC.md) for status, measurements and
 the roadmap. The fork also adds an optional TAGE branch predictor to Wally (configurations `tage_rv64gc` and `tage_rv32gc`; the

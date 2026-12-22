@@ -2,7 +2,7 @@
 # Boot firmware and Linux on the core in simulation.
 #   run_linux.sh test            the boot path only, with a small firmware in place of Linux: a few seconds, needs no image
 #   run_linux.sh folder [text]   boot fw_jump.bin and Image from the folder until the console prints the text (default: log in as root,
-#                                run a command).  The simulator runs about 50,000 cycles per second: expect hours
+#                                run a command).  build_image.sh makes them in linux/image.  Takes 5 to 8 minutes
 # usage: [SIM=sim] [OPTS="+max=N +nocheck +trace=N +from=cycle"] run_linux.sh test|folder [text]
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
