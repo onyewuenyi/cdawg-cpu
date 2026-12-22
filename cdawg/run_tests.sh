@@ -1,13 +1,13 @@
 #!/bin/bash
 # Run architecture-test suites on the CDAWG core, several processes at a time.
-# usage: run_tests.sh [suite ...]     (default: every suite the core implements)
+# usage: [JOBS=n] run_tests.sh [suite ...]     (default: every suite built for the core, unprivileged and privileged)
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
-E=../addins/riscv-arch-test/work/cdawg/elfs/rv64i
+E=../addins/riscv-arch-test/work/cdawg/elfs
 SUITES=("$@")
-[ ${#SUITES[@]} -eq 0 ] && SUITES=(I M Zmmul Zaamo Zalrsc Zba Zbb Zbc Zbs Zca Zcb Zicond Zicsr Zicntr Zihpm Zifencei Zihintpause Zihintntl Zbkc Zicclsm F D Zfh Zfhmin Zfa Zcd)
+[ ${#SUITES[@]} -eq 0 ] && SUITES=($(ls $E/rv64i $E/priv | grep -v ':$'))
 OUT=$(mktemp -d)
-for s in "${SUITES[@]}"; do find $E/$s -name '*.elf'; done | sort > "$OUT/list"
+for s in "${SUITES[@]}"; do find $E/*/$s -name '*.elf' 2>/dev/null; done | sort > "$OUT/list"
 xargs -P ${JOBS:-8} -n 4 build/Vcdawg_top +max=3000000 < "$OUT/list" > "$OUT/log" 2>&1
 for s in "${SUITES[@]}"; do
   printf '%-12s %4d pass %4d fail\n' "$s" "$(grep -c "^PASS.*/$s/" "$OUT/log")" "$(grep -c "^FAIL.*/$s/" "$OUT/log")"

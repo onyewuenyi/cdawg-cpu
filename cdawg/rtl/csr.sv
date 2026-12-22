@@ -21,12 +21,17 @@ module csr import ooo_pkg::*; (
   input  logic        fp_dirty,
   output logic [1:0]  fs,
   output logic [2:0]  frm,
+  output vctx_t       ictx, dctx,        // translation context for fetch and for data
+  output logic [63:0] satp,
+  output pmpcfg_t     pmpcfg,
+  output pmpaddr_t    pmpaddr,           // as the grain makes them read and match
+  output logic        satp_wr,
+  output logic [1:0]  prv,
   input  logic        mtip, msip, meip, seip,
   input  logic [63:0] mtime,
   output logic        irq,
   output logic [3:0]  irq_cause
 );
-  logic [1:0]  prv;
   logic        mie_, mpie, sie_, spie, spp, mprv, sum, mxr, tvm, tw, tsr;
   logic [1:0]  mpp, vs;
   logic [4:0]  fflags;
@@ -34,7 +39,8 @@ module csr import ooo_pkg::*; (
   logic [63:0] medeleg, mcycle, minstret, menvcfg;
   logic [11:0] mideleg, mie, mipsw;
   logic [31:0] mcounteren, scounteren, mcountinhibit;
-  logic [63:0] pmpcfg [2], pmpaddr [16], hpm [32], hpe [32];
+  logic [53:0] pmpraw [16];
+  logic [63:0] hpm [32], hpe [32];
   // Sstc: with menvcfg.STCE set, the S timer interrupt comes from stimecmp instead of software
   logic [63:0] stimecmp;
   logic        iskip;
@@ -47,7 +53,8 @@ module csr import ooo_pkg::*; (
                          mie_, 1'b0, sie_, 1'b0};
   localparam logic [63:0] SMASK = 64'h8000_0003_000d_e762;
 
-  logic [63:0] rv, nv;
+  logic [63:0] rv, nv, rmw;
+  logic        sfiom;
   always_comb begin
     rv = '0; illegal = 0;
     unique case (addr) inside
@@ -58,14 +65,14 @@ module csr import ooo_pkg::*; (
       12'h104: rv = 64'(mie & mideleg);
       12'h105: rv = stvec;
       12'h106: rv = 64'(scounteren);
-      12'h10a: rv = menvcfg & 64'h0;
+      12'h10a: rv = 64'(sfiom);
       12'h140: rv = sscratch;
       12'h141: rv = sepc;
       12'h142: rv = scause;
       12'h143: rv = stval;
       12'h144: rv = 64'(mip & mideleg);
       12'h14d: begin rv = stimecmp; illegal = prv == 2'd1 && !(stce && mcounteren[1]); end
-      12'h180: illegal = prv == 2'd1 && tvm;                    // satp: Bare only for now
+      12'h180: begin rv = satp; illegal = prv == 2'd1 && tvm; end
       12'h300: rv = mstatus;
       12'h301: rv = MISA;
       12'h302: rv = medeleg;
@@ -81,9 +88,9 @@ module csr import ooo_pkg::*; (
       12'h342: rv = mcause;
       12'h343: rv = mtval;
       12'h344: rv = 64'(mip);
-      12'h3a0: rv = pmpcfg[0];
-      12'h3a2: rv = pmpcfg[1];
-      [12'h3b0:12'h3bf]: rv = pmpaddr[addr[3:0]];
+      12'h3a0: rv = pmpcfg[7:0];
+      12'h3a2: rv = pmpcfg[15:8];
+      [12'h3b0:12'h3bf]: rv = 64'(pmpaddr[addr[3:0]]);
       12'hb00: rv = mcycle;
       12'hb02: rv = minstret;
       [12'hb03:12'hb1f]: rv = hpm[addr[4:0]];
@@ -97,8 +104,21 @@ module csr import ooo_pkg::*; (
     endcase
     if (addr[9:8] > prv) illegal = 1;
     if (addr[11:10] == 2'b11 && wen) illegal = 1;
-    nv = op == 0 ? wdata : op == 1 ? (rv | wdata) : (rv & ~wdata);
+    rmw = rv;
+    if (addr == 12'h344) rmw[9] = mipsw[9];        // the external line reads as pending but is not written back
+    nv = op == 0 ? wdata : op == 1 ? (rmw | wdata) : (rmw & ~wdata);
   end
+  // PMP registers
+  always_comb for (int i = 0; i < 16; i++) pmpaddr[i] = pmpcfg[i][4] ? {pmpraw[i][53:3], 3'b111} : {pmpraw[i][53:4], 4'b0};
+  function automatic logic [7:0] pmpleg(input logic [7:0] o, input logic [7:0] n);     // legal value of a configuration write
+    return o[7] ? o : {n[7], 2'b0, n[4:3] == 2'd2 ? o[4:3] : n[4:3], n[2], n[1] & n[0], n[0]};
+  endfunction
+  // translation context
+  wire [1:0] dprv = mprv ? mpp : prv;
+  wire [1:0] vm   = satp[61:60];
+  assign ictx = '{satp[63] && prv != 2'd3, prv, 1'b0, 1'b0, vm};
+  assign dctx = '{satp[63] && dprv != 2'd3, dprv, sum, mxr, vm};
+  assign satp_wr = acc && wen && !illegal && addr == 12'h180;
   assign rdata = rv;
 
   // interrupts: M-level first, then the S-level ones delegated to S
@@ -116,7 +136,7 @@ module csr import ooo_pkg::*; (
   assign ret_pc    = mret ? mepc : sepc;
   assign mret_ill  = prv != 2'd3;
   assign sret_ill  = prv == 2'd0 || (prv == 2'd1 && tsr);
-  assign wfi_ill   = prv != 2'd3 && tw;
+  assign wfi_ill   = prv == 2'd0 || (prv != 2'd3 && tw);
   assign sfence_ill = prv == 2'd0 || (prv == 2'd1 && tvm);
 
   always_ff @(posedge clk)
@@ -125,8 +145,8 @@ module csr import ooo_pkg::*; (
       mtvec <= 0; stvec <= 0; mepc <= 0; sepc <= 0; mcause <= 0; scause <= 0; mtval <= 0; stval <= 0; mscratch <= 0; sscratch <= 0;
       medeleg <= 0; mideleg <= 0; mie <= 0; mipsw <= 0; mcycle <= 0; minstret <= 0; menvcfg <= 0; stimecmp <= '1; iskip <= 0;
       mcounteren <= 0; scounteren <= 0; mcountinhibit <= 0;
-      for (int i = 0; i < 2; i++) pmpcfg[i] <= 0;
-      for (int i = 0; i < 16; i++) pmpaddr[i] <= 0;
+      pmpcfg <= '0; satp <= 0; sfiom <= 0;
+      for (int i = 0; i < 16; i++) pmpraw[i] <= 0;
       for (int i = 0; i < 32; i++) begin hpm[i] <= 0; hpe[i] <= 0; end
     end else begin
       if (!mcountinhibit[0]) mcycle <= mcycle + 1;
@@ -156,6 +176,7 @@ module csr import ooo_pkg::*; (
           12'h104: mie <= (mie & ~mideleg) | (nv[11:0] & mideleg);
           12'h105: stvec <= {nv[63:2], 1'b0, nv[0]};
           12'h106: scounteren <= nv[31:0];
+          12'h10a: sfiom <= nv[0];
           12'h140: sscratch <= nv;
           12'h141: sepc <= {nv[63:1], 1'b0};
           12'h142: scause <= nv;
@@ -180,9 +201,11 @@ module csr import ooo_pkg::*; (
           12'h342: mcause <= nv;
           12'h343: mtval <= nv;
           12'h344: mipsw <= nv[11:0] & SINT;
-          12'h3a0: pmpcfg[0] <= nv;
-          12'h3a2: pmpcfg[1] <= nv;
-          [12'h3b0:12'h3bf]: pmpaddr[addr[3:0]] <= {10'b0, nv[53:0]};
+          12'h180: if (nv[63:60] inside {4'd0, 4'd8, 4'd9, 4'd10}) satp <= nv;     // an unsupported mode changes nothing
+          12'h3a0: for (int i = 0; i < 8; i++) pmpcfg[i] <= pmpleg(pmpcfg[i], nv[i*8 +: 8]);
+          12'h3a2: for (int i = 0; i < 8; i++) pmpcfg[8+i] <= pmpleg(pmpcfg[8+i], nv[i*8 +: 8]);
+          [12'h3b0:12'h3bf]: if (!pmpcfg[addr[3:0]][7] && !(addr[3:0] != 4'd15 && pmpcfg[addr[3:0] + 4'd1][7] && pmpcfg[addr[3:0] + 4'd1][4:3] == 2'd1))
+            pmpraw[addr[3:0]] <= nv[53:0];
           12'hb00: mcycle <= nv;
           12'hb02: minstret <= nv;
           [12'hb03:12'hb1f]: hpm[addr[4:0]] <= nv;

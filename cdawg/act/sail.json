@@ -492,9 +492,9 @@
     ]
   },
   "platform": {
-    "vendorid": 1538,
-    "archid": 36,
-    "impid": 256,
+    "vendorid": 0,
+    "archid": 0,
+    "impid": 0,
     "hartid": 0,
     // Cache block size, specified as a power of 2.
     "cache_block_size_exp": 6,
@@ -964,7 +964,7 @@
       "supported": false
     },
     "Ssccptr": {
-      "supported": false
+      "supported": true
     },
     "Sscofpmf": {
       "supported": false
@@ -981,19 +981,19 @@
       "supported": true
     },
     "Svade": {
-      "supported": false
+      "supported": true
     },
     "Svadu": {
       "supported": false
     },
     "Svinval": {
-      "supported": false
+      "supported": true
     },
     "Svrsw60t59b": {
       "supported": false
     },
     "Svnapot": {
-      "supported": false
+      "supported": true
     },
     "Ssnpm": {
       "supported": false,
@@ -1022,13 +1022,13 @@
       "supported": false
     },
     "Sv39": {
-      "supported": false
+      "supported": true
     },
     "Sv48": {
-      "supported": false
+      "supported": true
     },
     "Sv57": {
-      "supported": false
+      "supported": true
     },
     "Stateen": {
       "Smstateen": {
@@ -1098,7 +1098,7 @@
     },
     // Wally's page-table walker does not cache invalid PTEs in the TLB, so Svvptc holds.
     "Svvptc": {
-      "supported": false
+      "supported": true
     },
     "Sscsrind": {
       "supported": false,

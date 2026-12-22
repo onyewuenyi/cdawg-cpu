@@ -61,8 +61,14 @@ def mem():
         t = rd(); e(f"andi {t}, {rd()}, 56"); e(f"add {t}, {t}, x26"); base = t; off = R.choice([0, 8, 16, 1024])
     if R.random() < .5: e(f"s{sz} {rr()}, {off}({base})")
     else: e(f"l{sz}{R.choice(['', 'u']) if sz != 'd' else ''} {rd()}, {off}({base})")
+VM = R.random() < .5                                                 # run in S-mode with shuffled and aliased 4 KiB pages
+def remap():                                                         # point a page somewhere else
+    a, b = R.sample(regs, 2)
+    e(f"la {a}, pt0"); e(f"la {b}, data-2048+{4096 * R.randrange(3)}"); e(f"srli {b}, {b}, 2"); e(f"ori {b}, {b}, 0xcf")
+    e(f"sd {b}, {8 * R.randrange(3)}({a})"); e("sfence.vma")
 def op(depth):
     global lab
+    if VM and R.random() < .004: return remap()
     if R.random() < FPW: return fpop()
     p = R.random()
     if p < .38: e(f"{R.choice(RRR)} {rd()}, {rr()}, {rr()}")
@@ -83,7 +89,7 @@ def op(depth):
         if R.random() < .7: e(f"amo{R.choice(['add', 'swap', 'xor', 'and', 'or', 'min', 'maxu'])}.{s} {rd()}, {rr()}, ({t})")
         else: e(f"lr.{s} {R.choice([r for r in regs if r != t])}, ({t})"); e(f"sc.{s} {rd()}, {rr()}, ({t})")
     elif p < .99: e("fence")
-    else: e(f"csrrw {rd()}, mscratch, {rr()}")
+    else: e(f"csrrw {rd()}, {'sscratch' if VM else 'mscratch'}, {rr()}")
 print(""".option norelax
 .globl _start
 .section .text
@@ -92,6 +98,15 @@ _start:
   la sp, stack""")
 for i, r in enumerate(regs): e(f"li {r}, {R.choice([R.getrandbits(64), R.getrandbits(12), R.getrandbits(32), i])}")
 e("li x5, 0x2000"); e("csrs mstatus, x5")
+if VM:                                                               # x26 sits 32 bytes before a page boundary
+    e("li x5, -1"); e("csrw pmpaddr0, x5"); e("li x5, 0x1f"); e("csrw pmpcfg0, x5")
+    def pte(tab, i, tgt, fl): e(f"la x5, {tgt}"); e("srli x5, x5, 2"); e(f"ori x5, x5, {fl}"); e(f"la x6, {tab}"); e(f"sd x5, {8 * i}(x6)")
+    pte("pt2", 1, "pt1", 1); pte("pt1", 0, "pt0", 1)
+    e("li x5, 0x200000cf"); e("la x6, pt2"); e("sd x5, 16(x6)")        # 1 GiB identity page over RAM
+    for i in range(3): pte("pt0", i, f"data-2048+{4096 * R.randrange(3)}", 0xcf)
+    e("la x5, pt2"); e("srli x5, x5, 12"); e("li x6, 8 << 60"); e("or x5, x5, x6"); e("csrw satp, x5"); e("sfence.vma")
+    e("li x5, 0x1800"); e("csrc mstatus, x5"); e("li x5, 0x800"); e("csrs mstatus, x5"); e("la x5, 9f"); e("csrw mepc, x5"); e("mret"); out.append("9:")
+    e("li x26, 0x40000fe0")
 for i in range(32): e(f"li x5, {fpval()}"); e(f"fmv.d.x f{i}, x5")
 for i in range(R.randrange(3, 7)):
     e(f"li x27, {R.randrange(5, 40)}"); out.append(f"L{i}:")
@@ -113,4 +128,4 @@ tohost: .dword 0
 .space 2048
 data:""")
 for _ in range(1024): print(f"  .dword {fpval() if R.random() < .5 else R.getrandbits(64)}")
-print(".space 4096\nstack:")
+print(".space 4096\nstack:\n.balign 4096\npt0: .space 4096\npt1: .space 4096\npt2: .space 4096")

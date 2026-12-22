@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 ROOT := $(abspath ..)
 RTL  := $(ROOT)/src/cvw.sv $(ROOT)/src/ifu/decompress.sv $(ROOT)/src/generic/mux.sv $(addprefix rtl/,ooo_pkg.sv tage_mp.sv frontend.sv decoder.sv \
-        iq.sv exec_units.sv fpunit.sv csr.sv lsu.sv l2.sv core.sv cdawg_top.sv)
+        mmu.sv iq.sv exec_units.sv fpunit.sv csr.sv lsu.sv l2.sv core.sv cdawg_top.sv)
 # Wally modules the floating-point pipes use, found by name
 LIBS := $(addprefix -y $(ROOT)/src/,fpu fpu/fma fpu/postproc fpu/fdivsqrt generic generic/flop)
 SF   := $(ROOT)/addins/berkeley-softfloat-3
 SFB  := $(abspath build)/softfloat
-VFLAGS := --cc --exe --build -j 10 -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-LATCH \
+VFLAGS := --cc --exe --build -j $(or $(BJ),10) -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-LATCH \
         -I$(ROOT)/config/shared -I$(ROOT)/config/rv64gc --top-module cdawg_top $(LIBS) -CFLAGS "-O2 -std=c++17 -Wno-format -I$(SF)/source/include" -LDFLAGS $(SFB)/softfloat.a
 build/Vcdawg_top: $(RTL) tb/main.cpp tb/iss.h tb/fpmodel.h Makefile $(SFB)/softfloat.a $(wildcard $(ROOT)/src/fpu/*.sv $(ROOT)/src/fpu/*/*.sv)
 	verilator $(VFLAGS) --Mdir build $(RTL) tb/main.cpp

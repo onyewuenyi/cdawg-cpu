@@ -28,7 +28,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | Store-set prediction, zero-cycle forwarding | PC-indexed wait table, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
 | L2 up to 8 MB, ECC, shared by 4 coherent cores | 512 KB, private, no ECC | part |
-| TLBs and address translation | - | todo |
+| 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; one page walker; Sv39/48/57, Svnapot, Svinval | done |
 | Stride and stream prefetch | both | done |
 | Data-dependent prefetcher | - | todo |
 
@@ -60,10 +60,11 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 
 ## Order of work
 
-1. Address translation, PMP, a PLIC model, remaining privileged tests; then boot Linux.
+1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu, Svpbmt,
+   address-space tags in the TLBs, which are now flushed on every `satp` write.
 2. Zabha, fusion, move/zero elimination, larger predictor, 8-wide.
 3. Vector, then vector crypto.
 4. Hypervisor; with vector, the large missing pieces of RVA23.
 5. Cache hierarchy, then coherence for 4 cores.
 6. Micro-op cache, stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
-7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point after 1.
+7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point.

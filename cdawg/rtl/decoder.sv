@@ -141,7 +141,7 @@ module decoder import ooo_pkg::*; (
             32'h30200073: u.op = 6'(S_MRET);
             32'h10200073: u.op = 6'(S_SRET);
             32'h10500073: u.op = 6'(S_WFI);
-            default: if (f7 == 7'h09 && i[11:7] == 0) u.op = 6'(S_SFENCE); else bad = 1;
+            default: if (((f7 == 7'h09 || f7 == 7'h0b) && i[11:7] == 0) || i == 32'h18000073 || i == 32'h18100073) u.op = 6'(S_SFENCE); else bad = 1;
           endcase
           3'b100: bad = 1;
           default: begin r1 = !f3[2]; rd = 1;
@@ -151,8 +151,8 @@ module decoder import ooo_pkg::*; (
       default: bad = 1;
     endcase
     if (bad || ill || f.flt) begin
-      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? 4'd1 : 4'd2; r1 = 0; r2 = 0; r3 = 0; rd = 0;
-      u.imm = f.rvc ? {16'b0, f.instr[15:0]} : f.instr;     // the encoding, for tval
+      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? (f.fpf ? 4'd12 : 4'd1) : 4'd2; r1 = 0; r2 = 0; r3 = 0; rd = 0;
+      u.imm = f.flt ? {30'b0, f.fhi, 1'b0} : f.rvc ? {16'b0, f.instr[15:0]} : f.instr;     // the encoding, for tval
     end
     u.rs1 = r1 ? {f1, i[19:15]} : '0;
     u.rs2 = r2 ? {f2, i[24:20]} : '0;

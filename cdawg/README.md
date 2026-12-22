@@ -4,7 +4,7 @@ A superscalar, out-of-order RV64 core that lives beside CORE-V-Wally's 5-stage p
 unchanged except for an optional TAGE predictor (`BPRED_TYPE = BP_TAGE`, configurations `tage_rv64gc` and `tage_rv32gc`).
 
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm (counters read zero), Zifencei, Sstc,
-M/S/U modes. Misaligned loads and stores are handled in hardware.
+M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
 
 ## Pipeline
 
@@ -19,6 +19,7 @@ M/S/U modes. Misaligned loads and stores are handled in hardware.
 | Schedulers | 64 integer, 48 memory, 32 store-data, 48 floating-point, oldest-ready-first |
 | Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads, 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |
 | Memory | speculative loads with violation detection and a wait predictor, store forwarding |
+| Translation | 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker |
 | L1D | 32 KiB 8-way, 16 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
 
@@ -27,7 +28,7 @@ M/S/U modes. Misaligned loads and stores are handled in hardware.
     git submodule update --init ../addins/berkeley-softfloat-3   # used by the checking model
     source ../cdawg-env.sh
     make                         # build the simulator (Verilator)
-    ./run_tests.sh [suite ...]   # riscv-arch-test, unprivileged suites
+    ./run_tests.sh [suite ...]   # riscv-arch-test, all suites
     ./run_random.sh SEED COUNT LATENCY
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     build/Vcdawg_top [+stats] [+trace=N] [+lat=N] [+nopf] [+nocheck] prog.elf
@@ -36,15 +37,16 @@ To rebuild the architecture tests after changing the ISA, edit `MISSING` in `mak
 `../addins/riscv-arch-test` run `mise exec -- make CONFIG_FILES=$WALLY/cdawg/act/test_config.yaml`.
 
 Every committed instruction is compared with an independent C++ model (`tb/iss.h`), which
-computes floating-point results and flags with Berkeley SoftFloat. CSR reads and device loads are
+computes floating-point results and flags with Berkeley SoftFloat and walks the page tables itself. Permissions and traps are
+not modelled there; the architecture tests cover them. CSR reads and device loads are
 taken from the RTL, so those are covered only by the architecture tests.
 
 ## Known limits
 
 - **Never synthesized.** Everything measured is per clock. Several paths are written for clarity, not frequency: next-fetch
   selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
-- No address translation or PMP enforcement, so it cannot boot Linux.
-- No PLIC in the harness, so external interrupts are untested.
+- Linux has not been booted.
+- The TLBs have no address-space tags, so every `satp` write flushes them. No Svadu or Svpbmt.
 - Not yet connected to Wally's uncore; the harness models memory and devices.
 
 ## Roadmap

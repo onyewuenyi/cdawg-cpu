@@ -52,6 +52,30 @@ package ooo_pkg;
     return a[63:16] == 48'h0200 || a[63:26] == 38'h3 || a[63:12] == 52'h10000 || a[63:12] == 52'h10060;  // CLINT PLIC UART GPIO
   endfunction
 
+  // address translation
+  typedef struct packed {
+    logic v; logic [1:0] flt;              // flt: 1 the walk ended in a page fault, 2 in an access fault
+    logic [44:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nap, d, a, u, x, w, r;
+  } tlbe_t;
+  typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode;} vctx_t;   // mode: Sv39, Sv48, Sv57
+  function automatic logic [44:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
+    return nap ? 45'hf : (45'd1 << (6'(lvl) * 6'd9)) - 45'd1;
+  endfunction
+
+  // physical memory protection: 16 entries with 64-byte grain, so one check covers any access within a cache line
+  typedef logic [15:0][7:0]  pmpcfg_t;
+  typedef logic [15:0][53:0] pmpaddr_t;
+  function automatic logic pmp_ok(input logic [63:0] a, input logic [1:0] prv, input logic [1:0] acc, input pmpcfg_t c, input pmpaddr_t ad);
+    logic [53:0] lo, m; logic hit, done;
+    pmp_ok = prv == 2'd3; lo = '0; done = 0;
+    for (int i = 0; i < 16; i++) begin
+      m = ad[i] ^ (ad[i] + 54'd1);
+      hit = c[i][4:3] == 2'd1 ? (a[55:2] >= lo && a[55:2] < ad[i]) : c[i][4:3] == 2'd3 && ((a[55:2] ^ ad[i]) & ~m) == '0;
+      if (hit && !done) begin done = 1; pmp_ok = (prv == 2'd3 && !c[i][7]) || (acc == 2'd0 ? c[i][0] : acc == 2'd1 ? c[i][1] : c[i][2]); end
+      lo = ad[i];
+    end
+  endfunction
+
   typedef enum logic [2:0] {BT_COND, BT_JAL, BT_CALL, BT_RET, BT_IND, BT_ICALL} btype_t;
   typedef enum logic [3:0] {FU_ALU, FU_BR, FU_MUL, FU_DIV, FU_LD, FU_ST, FU_SYS, FU_NONE, FU_FP, FU_FDIV} fu_t;
 
@@ -69,7 +93,9 @@ package ooo_pkg;
 
   // instruction leaving the front end
   typedef struct packed {
-    logic         flt;         // instruction access fault
+    logic         flt;         // fetch fault
+    logic         fpf;         // it is a page fault rather than an access fault
+    logic         fhi;         // only the second half of the instruction faulted
     logic [31:0]  instr;
     logic         rvc;
     logic [63:0]  pc;

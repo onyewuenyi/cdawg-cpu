@@ -42,6 +42,8 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic               st_v,
   output logic [63:0]        st_addr, st_data,
   output logic [1:0]         st_size,
+  output logic [63:0]        tr_satp,         // translation state the committing instructions ran under
+  output logic [1:0]         tr_prv, tr_dprv,
   output logic [15:0]        ev
 );
   // ------------------------------------------------------------------ flush controls
@@ -62,9 +64,23 @@ module core import ooo_pkg::*; import cvw::*; (
   logic           ic_inval;
   logic [63:0]    i_addr;
   assign i_line = i_addr[63:6];
+  // translation
+  vctx_t          ictx, dctx;
+  logic [63:0]    satp;
+  logic [1:0]     prv;
+  pmpcfg_t        pmpcfg;
+  pmpaddr_t       pmpaddr;
+  logic           satp_wr, tlb_flush, iw_v, dw_v, iw_busy, dw_busy, iw_fill, dw_fill, pw_v, pw_ack;
+  xlen_t          iw_va, dw_va, pw_pa, pw_d;
+  tlbe_t          tlb_e;
+  ptw ptw(.clk, .rst, .flush(tlb_flush), .mode(satp[61:60]), .root(satp[43:0]), .pmpcfg, .pmpaddr, .ireq_v(iw_v), .dreq_v(dw_v), .ireq_va(iw_va),
+          .dreq_va(dw_va), .ibusy(iw_busy), .dbusy(dw_busy), .ifill(iw_fill), .dfill(dw_fill), .fill(tlb_e), .m_v(pw_v), .m_pa(pw_pa),
+          .m_ack(pw_ack), .m_d(pw_d));
+  always_ff @(posedge clk) if (rst || cf) begin tr_satp <= satp; tr_prv <= prv; tr_dprv <= dctx.prv; end
   frontend fe(.clk, .rst, .reset_pc, .redir(fe_redir), .ftq_head, .train, .ib_out(ibo), .ib_v(ibv), .ib_pop(ibpop),
               .inval(ic_inval), .req_v(i_v), .req_addr(i_addr), .req_id(i_id), .req_rdy(i_rdy), .rsp_v(ir_v), .rsp_id(ir_id),
-              .rsp_data(ir_d), .ev_icmiss(ev[0]), .ev_f3redir(ev[1]));
+              .rsp_data(ir_d), .ctx(ictx), .pmpcfg, .pmpaddr, .tlb_flush, .tlb_fflt(cf), .tlb_fill(iw_fill), .tlb_e,
+              .walk_v(iw_v), .walk_va(iw_va), .ev_icmiss(ev[0]), .ev_f3redir(ev[1]));
 
   uop_t [DW-1:0]  du, dq;
   logic [DW-1:0]  dqv;
@@ -180,12 +196,12 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NI-1:0]    is_v;  uop_t [NI-1:0]   is_u;
   logic [NLD:0]     ms_v;  uop_t [NLD:0]    ms_u;
   logic [NSTD-1:0]  ss_v;  uop_t [NSTD-1:0] ss_u;
-  logic [NLD-1:0]   ld_block;
+  logic [NLD:0]     ld_block;
   logic             div_ok;
   iq #(.N(64), .NP(NI), .NW(NW)) iqi(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3('1),
     .enq_ports(ep_i), .ready(iqi_rdy), .wk_v, .wk_p, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
   iq #(.N(48), .NP(NLD+1), .NW(NW)) iqm(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r1(em1), .enq_r2('1), .enq_r3('1),
-    .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .port_ok({1'b1, ~ld_block}), .iss_v(ms_v), .iss(ms_u));
+    .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
   iq #(.N(32), .NP(NSTD), .NW(NW)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r1(es1), .enq_r2('1), .enq_r3('1),
     .enq_ports(ep_s), .ready(iqs_rdy), .wk_v, .wk_p, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
 
@@ -296,7 +312,7 @@ module core import ooo_pkg::*; import cvw::*; (
   end
 
   // ------------------------------------------------------------------ memory
-  logic  [NLD:0] wb_v, wb_rdv, lx_v;  preg_t [NLD:0] wb_p;  xlen_t [NLD:0] wb_d, lx_tval;  robid_t [NLD:0] wb_rob, lx_rob;
+  logic  [NLD:0] wb_v, wb_rdv, lx_v, lx_pf;  preg_t [NLD:0] wb_p;  xlen_t [NLD:0] wb_d, lx_tval;  robid_t [NLD:0] wb_rob, lx_rob;
   logic          sta_v;  robid_t sta_rob;
   logic  [1:0]   viol_v; robid_t [1:0] viol_rob;
   logic  [3:0]   cm_ld, cm_st;
@@ -312,7 +328,8 @@ module core import ooo_pkg::*; import cvw::*; (
   end
   lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .sq_tail,
     .rl_v(rm_v[NLD-1:0]), .rl(rm[NLD-1:0]), .rl_a(rv[2*NI +: NLD]), .rs_v(rm_v[NLD]), .rs(rm[NLD]), .rs_a(rv[2*NI+NLD]),
-    .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval,
+    .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
+    .tlb_fill(dw_fill), .walk_busy(dw_busy), .tlb_e, .walk_v(dw_v), .walk_va(dw_va), .pw_v, .pw_pa, .pw_ack, .pw_d,
     .viol_v, .viol_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(sysop_t'(hu.op[3:0])), .ns_f5(hu.instr[31:27]),
     .ns_size(hu.msize), .ns_addr(sa), .ns_wd(sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .clean_v, .clean_done, .sq_idle, .io_busy,
     .io_v, .io_we, .io_addr, .io_wd, .io_size, .io_ack, .io_rd, .l2_v(d_v), .l2_we(d_we), .l2_line(d_line), .l2_wd(d_wd),
@@ -332,6 +349,9 @@ module core import ooo_pkg::*; import cvw::*; (
   wire         y_csr = hop inside {S_CSRRW, S_CSRRS, S_CSRRC};
   wire         y_mem = hop inside {S_LR, S_SC, S_AMO};
   wire         y_wen = hop == S_CSRRW || hu.instr[19:15] != 0;
+  // earlier stores may hold page-table entries, so satp waits for them
+  wire         y_csrgo = hu.instr[31:20] != 12'h180 || sq_idle;
+  assign tlb_flush = satp_wr || (yst == Y_EX && hop == S_SFENCE && y_fin && !y_exc);
   wire         head_v = rob_n != 0;
   wire [ROBL-1:0] hi = rob_head[ROBL-1:0];
   assign hu = rb[hi];
@@ -340,11 +360,11 @@ module core import ooo_pkg::*; import cvw::*; (
   always_comb begin
     y_fin = 0; y_exc = 0; y_cause = 4'd2; y_d = csr_rd;
     if (yst == Y_EX) case (hop)
-      S_CSRRW, S_CSRRS, S_CSRRC: begin y_fin = 1; y_exc = csr_ill; end
+      S_CSRRW, S_CSRRS, S_CSRRC: begin y_fin = y_csrgo; y_exc = csr_ill; end
       S_MRET:   begin y_fin = 1; y_exc = mret_ill; end
       S_SRET:   begin y_fin = 1; y_exc = sret_ill; end
       S_WFI:    begin y_fin = 1; y_exc = wfi_ill; end
-      S_SFENCE: begin y_fin = 1; y_exc = sfence_ill; end
+      S_SFENCE: begin y_fin = sq_idle; y_exc = hu.instr[31:25] == 7'h0c ? prv == 2'd0 : sfence_ill; end
       S_FENCE:  y_fin = sq_idle;
       S_FENCEI: y_fin = clean_done;
       default:  begin y_fin = ns_done; y_exc = ns_exc; y_cause = ns_cause; y_d = ns_rd; end
@@ -366,21 +386,22 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [3:0] cinstr;
   logic [4:0] fp_fl;
   logic       fp_dirty;
-  csr csr(.clk, .rst, .acc(yst == Y_EX && y_csr), .addr(hu.instr[31:20]), .op(hop == S_CSRRW ? 2'd0 : hop == S_CSRRS ? 2'd1 : 2'd2),
+  csr csr(.clk, .rst, .acc(yst == Y_EX && y_csr && y_csrgo), .addr(hu.instr[31:20]), .op(hop == S_CSRRW ? 2'd0 : hop == S_CSRRS ? 2'd1 : 2'd2),
     .wen(y_wen), .wdata(hu.instr[14] ? 64'(hu.instr[19:15]) : sa), .rdata(csr_rd), .illegal(csr_ill),
     .trap, .trap_int, .trap_cause(trap_int ? irq_cause : rcause[hi]), .trap_pc(hu.pc), .trap_val(trap_int ? '0 : rtval[hi]), .trap_vec,
     .mret(yst == Y_EX && hop == S_MRET && !mret_ill), .sret(yst == Y_EX && hop == S_SRET && !sret_ill), .ret_pc,
-    .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
+    .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
 
   // ------------------------------------------------------------------ commit
   assign irq_take = irq && head_v && !cf && !rdone_a[hi] && yst == Y_IDLE && !io_busy && !io_v;
   logic [3:0]     nc, nbr;
   logic [CW-1:0]  cv;
-  logic           cflush;
+  logic           cflush, pfretry, pfagain;
+  always_ff @(posedge clk) if (rst || trap || nc != 0) pfagain <= 0; else if (pfretry) pfagain <= 1;
   xlen_t          cflush_pc;
   always_comb begin
     logic stop; logic [2:0] ncf;
-    cv = '0; nc = 0; cm_ld = 0; cm_st = 0; nbr = 0; ncf = 0; trap = 0; trap_int = 0; cflush = 0; cflush_pc = '0; train = '0;
+    cv = '0; nc = 0; cm_ld = 0; cm_st = 0; nbr = 0; ncf = 0; trap = 0; trap_int = 0; cflush = 0; pfretry = 0; cflush_pc = '0; train = '0;
     stop = cf; fp_fl = '0; fp_dirty = 0;
     tr_v = '0; tr_rdv = '0; tr_pc = '0; tr_wd = '0; tr_instr = '0; tr_rd = '0; tr_sync = '0;
     if (irq_take) begin trap = 1; trap_int = 1; cflush = 1; cflush_pc = trap_vec; stop = 1; end
@@ -389,7 +410,16 @@ module core import ooo_pkg::*; import cvw::*; (
       x = ROBL'(rob_head + robid_t'(i)); c = rb[x];
       // instructions past a branch that is being recovered this cycle are on the wrong path
       if (!stop && robid_t'(i) < rob_n && rdone_a[x] && rdone_b[x] && !(kill.valid && younger(c.rob, kill.rob))) begin
-        if (rexc[x])         begin stop = 1; if (i == 0) begin trap = 1; cflush = 1; cflush_pc = trap_vec; end end
+        if (rexc[x]) begin
+          stop = 1;
+          if (i == 0) begin
+            // A page fault is taken only if it happens again after older stores have reached the cache:
+            // one of them may just have made the page valid.
+            if (rcause[x] inside {4'd12, 4'd13, 4'd15} && !pfagain) begin
+              if (sq_idle) begin pfretry = 1; cflush = 1; cflush_pc = c.pc; end
+            end else begin trap = 1; cflush = 1; cflush_pc = trap_vec; end
+          end
+        end
         else if (rreplay[x]) begin stop = 1; if (i == 0) begin cflush = 1; cflush_pc = c.pc; end end
         else if ((c.fu == FU_BR || c.bt != BT_COND) && ncf == 2) stop = 1;
         else begin
@@ -469,7 +499,7 @@ module core import ooo_pkg::*; import cvw::*; (
         if (wb_v[p]) begin if (wb_rdv[p]) prf[wb_p[p]] <= wb_d[p]; rdone_a[wb_rob[p][ROBL-1:0]] <= 1; end
         if (lx_v[p]) begin
           rdone_a[lx_rob[p][ROBL-1:0]] <= 1; rexc[lx_rob[p][ROBL-1:0]] <= 1; rtval[lx_rob[p][ROBL-1:0]] <= lx_tval[p];
-          rcause[lx_rob[p][ROBL-1:0]] <= p == NLD ? 4'd7 : 4'd5;
+          rcause[lx_rob[p][ROBL-1:0]] <= p == NLD ? (lx_pf[p] ? 4'd15 : 4'd7) : (lx_pf[p] ? 4'd13 : 4'd5);
         end
       end
       if (sta_v) rdone_a[sta_rob[ROBL-1:0]] <= 1;
@@ -493,7 +523,7 @@ module core import ooo_pkg::*; import cvw::*; (
           rb[x] <= ru[i];
           rdone_a[x] <= ru[i].fu == FU_NONE; rdone_b[x] <= ru[i].fu != FU_ST;
           rexc[x] <= ru[i].exc; rcause[x] <= ru[i].cause; rreplay[x] <= 0; rmisp[x] <= 0; rff[x] <= 0;
-          rtval[x] <= ru[i].cause == 4'd2 ? 64'(ru[i].imm) : ru[i].cause inside {4'd1, 4'd3} ? ru[i].pc : '0;
+          rtval[x] <= ru[i].cause == 4'd2 ? 64'(ru[i].imm) : ru[i].cause inside {4'd1, 4'd12} ? ru[i].pc + 64'(ru[i].imm) : ru[i].cause == 4'd3 ? ru[i].pc : '0;
           if (ru[i].rdv) prdy[ru[i].pd] <= 0;
           if (ru[i].fu == FU_BR) begin
             ck_rat[ru[i].ck[CKL-1:0]] <= rat_k[i]; ck_fl[ru[i].ck[CKL-1:0]] <= flh_k[i];

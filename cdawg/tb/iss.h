@@ -19,6 +19,24 @@ struct Iss {
   bool in(u64 a, int n) const { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
   u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
   void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
+  // virtual accesses: the model walks the page tables itself; permissions are left to the architecture tests
+  u64 satp = 0; int prv = 3, dprv = 3;
+  u64 tr(u64 va, int p) const {
+    if (p == 3 || !(satp >> 63)) return va;
+    u64 base = (satp & ((1ull << 44) - 1)) << 12;
+    for (int l = 2 + (int)(satp >> 60 & 3); l >= 0; l--) {
+      u64 e = rd(base + (va >> (12 + 9 * l) & 511) * 8, 8), pp = (e >> 10 & ((1ull << 44) - 1)) << 12;
+      if (!(e & 1)) return ~0ull;
+      if (e & 10) { u64 m = (1ull << (12 + 9 * l + (e >> 63 ? 4 : 0))) - 1; return (pp & ~m) | (va & m); }
+      base = pp;
+    }
+    return ~0ull;
+  }
+  bool vin(u64 a, int n) const { return in(tr(a, dprv), 1) && in(tr(a + n - 1, dprv), 1); }
+  u64 vrd(u64 a, int n, int p) const { if ((a & 4095) + n <= 4096) return rd(tr(a, p), n);
+    u64 v = 0; for (int k = 0; k < n; k++) v |= rd(tr(a + k, p), 1) << 8 * k; return v; }
+  void vwr(u64 a, u64 v, int n) { if ((a & 4095) + n <= 4096) wr(tr(a, dprv), v, n); else for (int k = 0; k < n; k++) wr(tr(a + k, dprv), v >> 8 * k, 1); }
+  u32 fetch16(u64 a) const { return (u32)rd(tr(a, prv), 2); }
   static u64 sx(u64 v, int b) { return (u64)((s64)(v << (64 - b)) >> (64 - b)); }
   static u32 b(u32 i, int hi, int lo) { return (i >> lo) & ((1u << (hi - lo + 1)) - 1); }
 
@@ -88,8 +106,8 @@ struct Iss {
   // Execute one instruction; hv is the RTL's result, used when the model cannot know it
   Out step(u64 hv) {
     Out o{0, 0, 0, false};
-    u32 i = (u32)rd(pc, 2); int len = 2;
-    if ((i & 3) == 3) { i = (u32)rd(pc, 4); len = 4; } else i = expand(i);
+    u32 i = fetch16(pc); int len = 2;
+    if ((i & 3) == 3) { i |= fetch16(pc + 2) << 16; len = 4; } else i = expand(i);
     o.instr = i;
     u32 op = i & 0x7f, d = b(i, 11, 7), f3 = b(i, 14, 12), f7 = i >> 25;
     u64 a = x[b(i, 19, 15)], c = x[b(i, 24, 20)], npc = pc + len, r = 0; bool w = true;
@@ -102,12 +120,12 @@ struct Iss {
       case 0x63: { bool t = f3 == 0 ? a == c : f3 == 1 ? a != c : f3 == 4 ? (s64)a < (s64)c : f3 == 5 ? (s64)a >= (s64)c : f3 == 6 ? a < c : a >= c;
                    if (t) npc = pc + sx(b(i, 31, 31) << 12 | b(i, 7, 7) << 11 | b(i, 30, 25) << 5 | b(i, 11, 8) << 1, 13); w = false; break; }
       case 0x03: { u64 ad = a + immI; int n = 1 << (f3 & 3);
-                   if (!in(ad, n)) { o.ext = true; r = hv; } else { r = rd(ad, n); if (f3 < 3) r = sx(r, 8 * n); } break; }
-      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!in(ad, n)) { o.ext = true; r = hv; } else r = n == 8 ? rd(ad, 8) : rd(ad, n) | ~0ull << 8 * n; d += 32; break; }
-      case 0x27: wr(a + sx(f7 << 5 | d, 12), x[32 + b(i, 24, 20)], 1 << f3); w = false; break;
+                   if (!vin(ad, n)) { o.ext = true; r = hv; } else { r = vrd(ad, n, dprv); if (f3 < 3) r = sx(r, 8 * n); } break; }
+      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!vin(ad, n)) { o.ext = true; r = hv; } else r = n == 8 ? vrd(ad, 8, dprv) : vrd(ad, n, dprv) | ~0ull << 8 * n; d += 32; break; }
+      case 0x27: vwr(a + sx(f7 << 5 | d, 12), x[32 + b(i, 24, 20)], 1 << f3); w = false; break;
       case 0x43: case 0x47: case 0x4b: case 0x4f: case 0x53: { bool isint;
         r = Fp::exec(i, x[32 + b(i, 19, 15)], x[32 + b(i, 24, 20)], x[32 + (i >> 27)], a, frm, fflags, isint); if (!isint) d += 32; break; }
-      case 0x23: wr(a + sx(f7 << 5 | d, 12), c, 1 << f3); w = false; break;
+      case 0x23: vwr(a + sx(f7 << 5 | d, 12), c, 1 << f3); w = false; break;
       case 0x13: case 0x1b: case 0x33: case 0x3b: {
         bool W = op & 8, im = !(op & 0x20); u64 z = im ? immI : c; int m = W ? 31 : 63; u32 k = f7;
         if (im && !W) k &= ~1u;                                   // shift amount bit 5
@@ -159,7 +177,7 @@ struct Iss {
         if (W && !uwop) r = sx(r, 32);
         break; }
       case 0x0f: w = false; break;
-      case 0x2f: { int n = 1 << (f3 & 3); u32 f5 = i >> 27; u64 old = sx(rd(a, n), 8 * n), q = sx(c, 8 * n);
+      case 0x2f: { int n = 1 << (f3 & 3); u32 f5 = i >> 27; a = tr(a, dprv); u64 old = sx(rd(a, n), 8 * n), q = sx(c, 8 * n);
         if (f5 == 2) { r = old; resv = true; raddr = a >> 3; }
         else if (f5 == 3) { bool ok = resv && raddr == a >> 3; if (ok) wr(a, c, n); r = !ok; resv = false; }
         else { u64 v = 0; r = old; u64 uo = n == 4 ? (u32)old : old, uq = n == 4 ? (u32)q : q;

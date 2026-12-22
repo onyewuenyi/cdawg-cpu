@@ -12,6 +12,23 @@
 #include <string>
 using std::string; using std::vector;
 
+// interrupt controller with the SiFive register layout, and the UART's transmit interrupt as source 10
+struct Plic {
+  u32 pri[32] = {0}, pend = 0, en[2] = {0}, th[2] = {0}, busy = 0;
+  void src(u32 lines) { pend |= lines & ~busy; }
+  int best(int c) const { int b = 0; for (int i = 1; i < 32; i++) if ((pend & en[c]) >> i & 1 && pri[i] > (b ? pri[b] : 0)) b = i; return b; }
+  bool irq(int c) const { int b = best(c); return b && pri[b] > th[c]; }
+  u32 read(u32 o) {
+    if (o < 128) return pri[o / 4]; if (o == 0x1000) return pend;
+    if (o == 0x2000 || o == 0x2080) return en[o >> 7 & 1];
+    if (o == 0x200000 || o == 0x201000) return th[o >> 12 & 1];
+    if (o == 0x200004 || o == 0x201004) { int b = best(o >> 12 & 1); if (b) { pend &= ~(1u << b); busy |= 1u << b; } return b; }
+    return 0; }
+  void write(u32 o, u32 v) {
+    if (o >= 4 && o < 128) pri[o / 4] = v & 7; else if (o == 0x2000 || o == 0x2080) en[o >> 7 & 1] = v & ~1u;
+    else if (o == 0x200000 || o == 0x201000) th[o >> 12 & 1] = v & 7;
+    else if (o == 0x200004 || o == 0x201004) busy &= ~(1u << (v & 31)); }
+};
 struct Elf { u64 entry = 0, tohost = 0; };
 static bool load_elf(const char* fn, vector<uint8_t>& ram, Elf& e) {
   std::ifstream f(fn, std::ios::binary); vector<char> v((std::istreambuf_iterator<char>(f)), {});
@@ -45,14 +62,14 @@ int main(int argc, char** argv) {
     if (!load_elf(fn.c_str(), ram, e)) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
     iss.ram = ram; iss.reset(e.entry);
     struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0};
-    u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0; bool resync = false; int res = -1; string why;
+    u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0, ier = 0; Plic plic; bool resync = false; int res = -1; string why;
     t.nopf = nopf; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
     t.rst = 0;
     while (res < 0) {
       // inputs for this cycle
       t.clk = 0;
-      t.mtip = mtime >= mtimecmp; t.msip = msip & 1; t.mtime = mtime;
+      t.mtip = mtime >= mtimecmp; t.msip = msip & 1; plic.src(ier & 2 ? 1u << 10 : 0); if (!(ier & 2)) plic.pend &= ~(1u << 10); t.meip = plic.irq(0); t.seip = plic.irq(1); t.mtime = mtime;
       t.m_rdy = cyc >= busy;
       t.mr_v = !q.empty() && q.front().when <= cyc;
       if (t.mr_v) { t.mr_id = q.front().id; u64 a = (q.front().line << 6);
@@ -60,7 +77,8 @@ int main(int argc, char** argv) {
       t.eval();
       if (t.io_v && !t.io_we) { u64 a = t.io_addr, r = 0;
         if (a >= 0x2000000 && a < 0x2010000) { u64 o = a - 0x2000000, full = o < 4 ? msip : (o & ~7ull) == 0x4000 ? mtimecmp : (o & ~7ull) == 0xbff8 ? mtime : 0; r = full >> 8 * (a & 7); }
-        else if (a == 0x10000005) r = 0x60;
+        else if (a == 0x10000005) r = 0x60; else if (a == 0x10000001) r = ier; else if (a == 0x10000002) r = ier & 2 ? 2 : 1;
+        else if (a >= 0xc000000 && a < 0x10000000) r = plic.read((u32)(a - 0xc000000));
         t.io_rd = r; }
       t.io_ack = t.io_v; t.eval();
       // observe
@@ -70,6 +88,7 @@ int main(int argc, char** argv) {
       if (t.mr_v && t.mr_rdy) q.pop_front();
       if (t.io_v && t.io_we) { u64 a = t.io_addr, d = t.io_wd;
         if (a == 0x10000000) { putchar((int)(d & 255)); }
+        else if (a == 0x10000001) ier = (u32)d & 15; else if (a >= 0xc000000 && a < 0x10000000) plic.write((u32)(a - 0xc000000), (u32)d);
         else if (a == 0x2000000) msip = (u32)d;
         else if (a >= 0x2004000 && a < 0x2004008) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtimecmp = (mtimecmp & ~m) | (d << s & m); }
         else if (a >= 0x200bff8 && a < 0x200c000) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtime = (mtime & ~m) | (d << s & m); } }
@@ -84,10 +103,11 @@ int main(int argc, char** argv) {
         inst++; last = cyc;
         if (trace > 0) { trace--; fprintf(stderr, "%8llu %016llx %08x x%-2d %016llx\n", cyc, pc, in, rdv ? rdn : 0, rdv ? wd : 0); }
         if (check && res < 0) {
+          iss.satp = t.tr_satp; iss.prv = t.tr_prv; iss.dprv = t.tr_dprv;
           if (resync) { iss.pc = pc; resync = false; }
           u64 ep = iss.pc, old[64]; memcpy(old, iss.x, sizeof old); auto o = iss.step(wd);
           // compressed HINTs may be expanded to a nop: not writing is the same as writing the old value
-          bool rvc = (iss.rd(ep, 2) & 3) != 3; if (rvc && o.rd && !rdv && o.val == old[o.rd]) o.rd = 0;
+          bool rvc = (iss.fetch16(ep) & 3) != 3; if (rvc && o.rd && !rdv && o.val == old[o.rd]) o.rd = 0;
           if (in == 0x30200073 || in == 0x10200073) resync = true;
           char buf[400];
           if (ep != pc || (!rvc && o.instr != in) || (o.rd ? !rdv || o.rd != rdn || o.val != wd : rdv)) {

@@ -19,6 +19,14 @@ module frontend import ooo_pkg::*; (
   input  logic            rsp_v,
   input  logic [1:0]      rsp_id,
   input  logic [511:0]    rsp_data,
+  // translation
+  input  vctx_t           ctx,
+  input  pmpcfg_t         pmpcfg,
+  input  pmpaddr_t        pmpaddr,
+  input  logic            tlb_flush, tlb_fflt, tlb_fill,
+  input  tlbe_t           tlb_e,
+  output logic            walk_v,
+  output logic [63:0]     walk_va,
   output logic            ev_icmiss, ev_f3redir
 );
   // ---------------------------------------------------------------- state
@@ -54,11 +62,17 @@ module frontend import ooo_pkg::*; (
   logic            ihit;
   logic [2:0]      iway;
   logic [255:0]    iblk;
-  wire             f2_flt = !is_ram(f2_pc);
+  logic            t_hit, t_pf, t_af;
+  logic [63:0]     f2_pa;
+  tlb #(.N(32), .NP(1)) itlb(.clk, .rst, .flush(tlb_flush), .flush_flt(tlb_fflt), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(f2_v), .va(f2_pc),
+    .acc(2'd2), .hit(t_hit), .pf(t_pf), .af(t_af), .pa(f2_pa));
+  assign walk_v = f2_v && !t_hit; assign walk_va = f2_pc;
+  wire             f2_fpf = t_hit && t_pf;
+  wire             f2_flt = t_hit && (t_pf || t_af || !is_ram(f2_pa) || !pmp_ok(f2_pa, ctx.prv, 2'd2, pmpcfg, pmpaddr));
   always_comb begin
     ihit = 0; iway = 0;
     for (int w = 0; w < IW; w++)
-      if (ival[f2_pc[11:6]][w] && itag[f2_pc[11:6]][w] == f2_pc[63:12]) begin ihit = 1; iway = 3'(w); end
+      if (t_hit && ival[f2_pc[11:6]][w] && itag[f2_pc[11:6]][w] == f2_pa[63:12]) begin ihit = 1; iway = 3'(w); end
     iblk = idat[{f2_pc[11:6], iway, f2_pc[5]}];
     if (f2_flt) begin ihit = 1; iblk = '0; end        // nothing to fetch: deliver a faulting block
   end
@@ -76,7 +90,7 @@ module frontend import ooo_pkg::*; (
   end
   logic [57:0] want [3];
   logic [57:0] f2_line;
-  assign f2_line = f2_pc[63:6];
+  assign f2_line = f2_pa[63:6];
   always_ff @(posedge clk) begin
     ev_icmiss <= 0;
     if (rst) begin
@@ -98,7 +112,7 @@ module frontend import ooo_pkg::*; (
       if (inval) begin
         for (int s = 0; s < 64; s++) ival[s] <= '0;
         for (int m = 0; m < 4; m++) im_kill[m] <= 1;
-      end else if (f2_v && !f2_flt) begin
+      end else if (f2_v && t_hit && !f2_flt) begin
         // demand miss, or prefetch of the next two lines
         logic got;
         got = 0;
@@ -205,14 +219,14 @@ module frontend import ooo_pkg::*; (
   // ---------------------------------------------------------------- F3: align and check
   logic [255:0]  f3_d;
   logic [63:0]   f3_pc, f3_tgt;
-  logic          f3_cv, f3_flt;
+  logic          f3_cv, f3_flt, f3_fpf;
   logic [3:0]    f3_cofs;
   logic          cy_v, cy_vn;                  // first half of an instruction that straddles blocks
   logic [15:0]   cy_h, cy_hn;
   logic [63:0]   cy_pc, cy_pcn;
   always_ff @(posedge clk)
     if (f2_go) begin
-      f3_flt <= f2_flt; f3_d <= iblk; f3_pc <= f2_pc; f3_cv <= cut_v; f3_cofs <= cut_ofs; f3_tgt <= cut_tgt; f3_ftq <= ftq_tail;
+      f3_flt <= f2_flt; f3_fpf <= f2_fpf; f3_d <= iblk; f3_pc <= f2_pc; f3_cv <= cut_v; f3_cofs <= cut_ofs; f3_tgt <= cut_tgt; f3_ftq <= ftq_tail;
     end
 
   typedef struct packed {logic cfi; logic direct; btype_t bt; logic [63:0] ofs;} pre_t;
@@ -242,18 +256,18 @@ module frontend import ooo_pkg::*; (
     logic [15:0] h0;
     logic [63:0] p0, p, t;
     logic [31:0] in;
-    logic        e;
+    logic        e, hi;
     pre_t        d;
     f3_fix = 0; f3_fixpc = '0; f3_fixepc = '0; f3_fixtaken = 0; f3_fixbt = BT_COND;
     em_v = '0; em = '0;
     need = cy_v; h0 = cy_h; p0 = cy_pc; stop = 0;
     for (int h = 0; h < FH; h++) begin
-      p = {f3_pc[63:5], 4'(h), 1'b0}; e = 0; in = {16'b0, f3_d[h*16 +: 16]}; d = '0; t = '0;
+      p = {f3_pc[63:5], 4'(h), 1'b0}; e = 0; in = {16'b0, f3_d[h*16 +: 16]}; d = '0; t = '0; hi = 0;
       if (h >= int'(f3_pc[4:1]) && !stop) begin
-        if (need) begin e = 1; in = {f3_d[h*16 +: 16], h0}; p = p0; need = 0; end
+        if (need) begin e = 1; in = {f3_d[h*16 +: 16], h0}; p = p0; need = 0; hi = 1; end
         else if (f3_d[h*16 +: 2] != 2'b11) e = 1;
         else begin need = 1; h0 = f3_d[h*16 +: 16]; p0 = p; end
-        em[h].flt = f3_flt; em[h].instr = in; em[h].rvc = in[1:0] != 2'b11; em[h].pc = p; em[h].ftq = f3_ftq; em[h].eofs = 4'(h);
+        em[h].flt = f3_flt; em[h].fpf = f3_fpf; em[h].fhi = hi; em[h].instr = in; em[h].rvc = in[1:0] != 2'b11; em[h].pc = p; em[h].ftq = f3_ftq; em[h].eofs = 4'(h);
         em_v[h] = e;
         if (e) begin d = predecode(in); t = p + d.ofs; end
         if (f3_cv && h == int'(f3_cofs)) begin
