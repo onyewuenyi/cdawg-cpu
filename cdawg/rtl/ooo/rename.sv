@@ -1,0 +1,220 @@
+// rename.sv - register renaming: rename and committed maps, free lists, branch checkpoints, move elimination
+// Every branch takes a checkpoint, so a misprediction recovers in one cycle.  Also hands out load and store queue entries,
+// which are recovered in the same way.
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+module rename import ooo_pkg::*; (
+  input  logic               clk, rst,
+  input  logic [DW-1:0]      dqv,              // decoded group
+  input  uop_t [DW-1:0]      dq,
+  input  robid_t             rob_tail,
+  output uop_t [DW-1:0]      ru,               // the same, renamed
+  input  logic               ren_go,           // it is dispatched
+  output logic               regs_ok, ck_ok,   // enough free registers, and checkpoints
+  output lqid_t              lq_tail,
+  output sqid_t              sq_tail,
+  // recovery
+  input  logic               cf,               // to the committed state
+  input  redir_kill_t        kill,             // to the checkpoint brd_ck
+  input  ckid_t              brd_ck,
+  output logic [8:0]         ck_vt,            // vtype at that branch
+  input  lqid_t              lq_head,
+  input  sqid_t              sq_cp,
+  // commit
+  input  logic [CW-1:0]      cv,
+  input  uop_t [CW-1:0]      cw,
+  input  logic [3:0]         nbr,              // branches among them
+  output preg_t [NAR-1:0]    amt,              // committed map
+  input  logic               rob_empty
+);
+  preg_t          rat [NAR];
+  preg_t          ck_rat [NCK][NAR];
+  logic [PRL:0]   ck_fl [NCK];
+  lqid_t          ck_lq [NCK];
+  sqid_t          ck_sq [NCK];
+  ckid_t          ck_head, ck_tail;
+  preg_t          fl [NPR];                // free list ring; recovery just moves the head back
+  logic [PRL:0]   fl_head, fl_tail, fl_chead;
+  localparam int NFL = NPR - 65, NVF = NVPR - 32;           // free at reset
+  logic [VPL-1:0] vfl [NVPR];
+  logic [VPL:0]   vfl_head, vfl_tail, vfl_chead, vflh_n, vflh_k [DW], ck_vfl [NCK];
+  function automatic preg_t map0(input int r); return r >= AVL ? preg_t'(64) : r >= 64 ? preg_t'(NPR + r - 64) : preg_t'(r); endfunction
+  logic [8:0]     ck_vtype [NCK];
+  assign ck_vt   = ck_vtype[brd_ck[CKL-1:0]];
+  assign regs_ok = (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(DW) && (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(DW);
+  assign ck_ok   = ckid_t'(ck_tail - ck_head) <= ckid_t'(NCK - DW);
+
+  function automatic logic isvr(input areg_t r); return r[6:5] == 2'b10; endfunction
+  // Loads do the add before them: if the base comes from an add, addi or sh[123]add of the same group, the load takes that
+  // instruction's operands and does not wait for it.  The add still executes.  When it overwrites its own operand, the load
+  // holds the old register in the same way as a move does.
+  // Move elimination: the new name shares the old one's register.  sh_* lists the registers that may have several names; one of
+  // those is not freed when a name is overwritten but marked, and a scan of the committed map then decides.  sm_* are the
+  // eliminated moves in flight, which that map does not show yet.
+  localparam int SHL = $clog2(NSH);
+  logic [NSH-1:0]     sh_v, sh_pend, sh_nv, sh_ref, sh_use;
+  preg_t              sh_p [NSH], sh_np [NSH];
+  logic [SHL-1:0]     sm_s [1 << NMVL], sm_ns [2];
+  logic [NMVL:0]      sm_head, sm_tail, smt_n, smt_k [DW], ck_sm [NCK];
+  preg_t          rat_n [NAR];
+  preg_t          rat_k [DW][NAR];          // map after each instruction of the group
+  logic [PRL:0]   flh_n, flh_k [DW];
+  lqid_t          lqt_n, lqt_k [DW];
+  sqid_t          sqt_n, sqt_k [DW];
+  ckid_t          ckt_n;
+  always_comb begin
+    rat_n = rat; flh_n = fl_head; lqt_n = lq_tail; sqt_n = sq_tail; ckt_n = ck_tail; vflh_n = vfl_head;
+    smt_n = sm_tail; sh_nv = sh_v; sh_np = sh_p; sh_use = '0; sm_ns = '{default: '0};
+    for (int i = 0; i < DW; i++) begin
+      ru[i] = dq[i];
+      ru[i].rob = rob_tail + robid_t'(i);
+      ru[i].ps1 = rat_n[dq[i].rs1]; ru[i].ps2 = rat_n[dq[i].rs2]; ru[i].ps3 = rat_n[dq[i].rs3];
+      ru[i].ps4 = rat_n[dq[i].rs4]; ru[i].ps5 = rat_n[dq[i].rs5];
+      ru[i].lq = lqt_n; ru[i].sq = sqt_n; ru[i].ck = ckt_n;
+      ru[i].pd = '0; ru[i].pold = '0;
+      ru[i].mv = 0; ru[i].smr = 0; ru[i].ash = 0;
+      if (dqv[i] && dq[i].fu == FU_LD && !dq[i].isv) begin
+        int j; logic h1, h5, hit, got; logic [SHL-1:0] s; preg_t p;
+        j = -1; hit = 0; got = 0; s = '0;
+        for (int k = 0; k < i; k++) if (dqv[k] && dq[k].rdv && dq[k].rd == dq[i].rs1) j = k;
+        if (j >= 0 && dq[j].fu == FU_ALU && !ru[j].mv && !dq[j].w && !dq[j].usepc
+            && (dq[j].useimm ? dq[j].op == 6'(A_ADD) && !dq[j].uw && (&dq[j].imm[31:11] || !(|dq[j].imm[31:11]))
+                             : dq[j].op inside {6'(A_ADD), 6'(A_SH1ADD), 6'(A_SH2ADD), 6'(A_SH3ADD)})) begin
+          h1 = rat_n[dq[j].rs1] != ru[j].ps1;                          // operands that have lost their name since
+          h5 = !dq[j].useimm && rat_n[dq[j].rs2] != ru[j].ps2;
+          p = h1 ? ru[j].ps1 : ru[j].ps2;
+          for (int k = 0; k < NSH; k++) if (!sh_nv[k]) begin got = 1; s = SHL'(k); end
+          for (int k = 0; k < NSH; k++) if (sh_nv[k] && sh_np[k] == p) begin hit = 1; s = SHL'(k); end
+          if (!(h1 && h5 && ru[j].ps1 != ru[j].ps2) && (!(h1 || h5) || ((hit || got) && (NMVL+1)'(smt_n - sm_tail) < 2 && (NMVL+1)'(smt_n - sm_head) < (NMVL+1)'(1 << NMVL)))) begin
+            if (dq[j].useimm) begin ru[i].ps1 = ru[j].ps1; ru[i].imm = dq[i].imm + dq[j].imm; end
+            else begin
+              ru[i].ps1 = ru[j].ps2; ru[i].ps5 = ru[j].ps1; ru[i].uw = dq[j].uw;
+              ru[i].ash = dq[j].op == 6'(A_SH1ADD) ? 2'd1 : dq[j].op == 6'(A_SH2ADD) ? 2'd2 : dq[j].op == 6'(A_SH3ADD) ? 2'd3 : 2'd0;
+            end
+            if (h1 || h5) begin
+              ru[i].smr = 1; sh_nv[s] = 1; sh_np[s] = p; sh_use[s] = 1; sm_ns[1'(smt_n - sm_tail)] = s; smt_n = smt_n + 1;
+            end
+          end
+        end
+      end
+      if (dqv[i]) begin
+        if (dq[i].mv) begin
+          preg_t p; logic hit, got; logic [SHL-1:0] s;
+          p = rat_n[dq[i].rs1]; hit = 0; got = 0; s = '0;
+          for (int k = 0; k < NSH; k++) if (!sh_nv[k]) begin got = 1; s = SHL'(k); end
+          for (int k = 0; k < NSH; k++) if (sh_nv[k] && sh_np[k] == p) begin hit = 1; s = SHL'(k); end
+          if (p == 0) ru[i].mv = 1;                              // zero needs no register at all
+          else if ((hit || got) && (NMVL+1)'(smt_n - sm_tail) < 2 && (NMVL+1)'(smt_n - sm_head) < (NMVL+1)'(1 << NMVL)) begin
+            ru[i].mv = 1; ru[i].smr = 1; sh_nv[s] = 1; sh_np[s] = p; sh_use[s] = 1;
+            sm_ns[1'(smt_n - sm_tail)] = s; smt_n = smt_n + 1;
+          end
+          if (ru[i].mv) begin ru[i].fu = FU_NONE; ru[i].pold = rat_n[dq[i].rd]; ru[i].pd = p; rat_n[dq[i].rd] = p; end
+        end
+        if (dq[i].rdv && !ru[i].mv) begin
+          ru[i].pold = rat_n[dq[i].rd];
+          if (isvr(dq[i].rd)) begin ru[i].pd = {1'b1, PRL'(vfl[vflh_n[VPL-1:0]])}; vflh_n = vflh_n + 1; end
+          else begin ru[i].pd = fl[flh_n[PRL-1:0]]; flh_n = flh_n + 1; end
+          rat_n[dq[i].rd] = ru[i].pd;
+        end
+        if (dq[i].fu == FU_LD) lqt_n = lqt_n + 1;
+        if (dq[i].fu == FU_ST) sqt_n = sqt_n + 1;
+        if (dq[i].fu == FU_BR) ckt_n = ckt_n + 1;
+      end
+      rat_k[i] = rat_n; flh_k[i] = flh_n; vflh_k[i] = vflh_n; smt_k[i] = smt_n; lqt_k[i] = lqt_n; sqt_k[i] = sqt_n;
+    end
+  end
+
+  // a shared register none of whose names is in flight: free if the committed map no longer names it, ordinary again if it does once
+  logic [SHL-1:0] shc, sh_scan;
+  logic           shc_go, shc_one, shc_many;
+  always_comb begin
+    sh_ref = '0;
+    for (int k = 0; k < (1 << NMVL); k++) if (NMVL'(NMVL'(k) - sm_head[NMVL-1:0]) < (NMVL+1)'(sm_tail - sm_head)) sh_ref[sm_s[k]] = 1;
+    shc = sh_scan;
+    for (int k = 0; k < NSH; k++) if (sh_v[k] && sh_pend[k] && !sh_ref[k]) shc = SHL'(k);
+    shc_go = sh_v[shc] && !sh_ref[shc] && !(ren_go && sh_use[shc]);
+    for (int i = 0; i < CW; i++) if (cv[i] && cw[i].rdv && cw[i].pold == sh_p[shc]) shc_go = 0;
+    shc_one = 0; shc_many = 0;
+    for (int r = 0; r < 64; r++) if (amt[r] == sh_p[shc]) begin shc_many |= shc_one; shc_one = 1; end
+  end
+
+  always_ff @(posedge clk)
+    if (rst) begin
+      for (int i = 0; i < NAR; i++) begin rat[i] <= map0(i); amt[i] <= map0(i); end
+      for (int i = 0; i < NPR; i++) fl[i] <= preg_t'((i + 65) % NPR);
+      for (int i = 0; i < NVPR; i++) vfl[i] <= VPL'(i + 32);
+      vfl_head <= 0; vfl_chead <= 0; vfl_tail <= (VPL+1)'(NVF);
+      sh_v <= '0; sh_pend <= '0; sm_head <= 0; sm_tail <= 0; sh_scan <= 0;
+      fl_head <= 0; fl_chead <= 0; fl_tail <= (PRL+1)'(NFL);
+      ck_head <= 0; ck_tail <= 0; lq_tail <= 0; sq_tail <= 0;
+    end else begin
+      logic [PRL:0] ft, fc; logic [VPL:0] vft, vfc; logic [NMVL:0] smh;
+      // rename and dispatch
+      if (ren_go) begin
+        rat <= rat_n; fl_head <= flh_n; vfl_head <= vflh_n; lq_tail <= lqt_n; sq_tail <= sqt_n; ck_tail <= ckt_n;
+        for (int i = 0; i < DW; i++) if (dqv[i]) begin
+          if (ru[i].fu == FU_BR) begin
+            ck_rat[ru[i].ck[CKL-1:0]] <= rat_k[i]; ck_fl[ru[i].ck[CKL-1:0]] <= flh_k[i]; ck_vfl[ru[i].ck[CKL-1:0]] <= vflh_k[i]; ck_sm[ru[i].ck[CKL-1:0]] <= smt_k[i]; ck_vtype[ru[i].ck[CKL-1:0]] <= {ru[i].vill, ru[i].vt};
+            ck_lq[ru[i].ck[CKL-1:0]] <= lqt_k[i]; ck_sq[ru[i].ck[CKL-1:0]] <= sqt_k[i];
+          end
+        end
+        sm_tail <= smt_n; sh_v <= sh_nv; sh_p <= sh_np;
+        for (int k = 0; k < 2; k++) if ((NMVL+1)'(smt_n - sm_tail) > (NMVL+1)'(k)) sm_s[NMVL'(sm_tail + (NMVL+1)'(k))] <= sm_ns[k];
+      end
+
+      // commit
+      ft = fl_tail; fc = fl_chead; vft = vfl_tail; vfc = vfl_chead; smh = sm_head;
+      for (int i = 0; i < CW; i++) if (cv[i]) begin
+        if (cw[i].smr) smh = smh + 1;
+        if (cw[i].rdv) begin
+          amt[cw[i].rd] <= cw[i].pd;
+          if (cw[i].pold[PRL]) begin vfl[vft[VPL-1:0]] <= cw[i].pold[VPL-1:0]; vft = vft + 1; vfc = vfc + 1; end
+          else begin
+            logic sh;
+            sh = cw[i].pold == 0;
+            for (int k = 0; k < NSH; k++) if (sh_v[k] && sh_p[k] == cw[i].pold) begin sh = 1; sh_pend[k] <= 1; end
+            if (!sh) begin fl[ft[PRL-1:0]] <= cw[i].pold; ft = ft + 1; end
+            if (!cw[i].mv) fc = fc + 1;
+          end
+        end
+      end
+      // one shared register is looked up in the committed map per cycle
+      sh_scan <= sh_scan + 1; sm_head <= smh;
+      if (shc_go) begin
+        if (shc_many) sh_pend[shc] <= 0;
+        else begin
+          sh_v[shc] <= 0; sh_pend[shc] <= 0;
+          if (!shc_one && sh_pend[shc]) begin fl[ft[PRL-1:0]] <= sh_p[shc]; ft = ft + 1; end
+        end
+      end
+      fl_tail <= ft; fl_chead <= fc; vfl_tail <= vft; vfl_chead <= vfc;
+      ck_head <= ck_head + ckid_t'(nbr);
+
+      // recovery
+      if (cf) begin
+        for (int i = 0; i < NAR; i++) rat[i] <= amt[i];
+        fl_head <= fl_chead; vfl_head <= vfl_chead; sm_tail <= smh; lq_tail <= lq_head; sq_tail <= sq_cp; ck_tail <= ck_head;
+      end else if (kill.valid) begin
+        rat <= ck_rat[brd_ck[CKL-1:0]]; fl_head <= ck_fl[brd_ck[CKL-1:0]]; vfl_head <= ck_vfl[brd_ck[CKL-1:0]]; sm_tail <= ck_sm[brd_ck[CKL-1:0]];
+        lq_tail <= ck_lq[brd_ck[CKL-1:0]]; sq_tail <= ck_sq[brd_ck[CKL-1:0]]; ck_tail <= brd_ck + 1;
+      end
+    end
+
+`ifdef CDAWG_CHECK
+  // with nothing in flight, every scalar register but 0 is free or named by the map, not both, and free only once
+  // (a shared one may also be waiting for its scan)
+  int chk_n = 0, chk_mv = 0; logic chk_said = 0;
+  always_ff @(posedge clk) if (!rst) begin
+    for (int i = 0; i < CW; i++) if (cv[i] && cw[i].mv) chk_mv = chk_mv + 1;
+    if (rob_empty && !cf && fl_head == fl_chead) begin
+      logic [NPR-1:0] f, m; logic bad;
+      f = '0; m = '0; bad = 0; chk_n = chk_n + 1;
+      if (chk_mv >= 1000 && !chk_said) begin chk_said = 1; $display("register check: passed %0d times, over %0d eliminated moves", chk_n, chk_mv); end
+      for (logic [PRL:0] k = fl_head; k != fl_tail; k++) begin if (f[fl[k[PRL-1:0]][PRL-1:0]]) bad = 1; f[fl[k[PRL-1:0]][PRL-1:0]] = 1; end
+      for (int r = 0; r < NAR; r++) if (!amt[r][PRL]) m[amt[r][PRL-1:0]] = 1;
+      for (int k = 0; k < NSH; k++) if (sh_v[k] && sh_pend[k] && !f[sh_p[k][PRL-1:0]]) m[sh_p[k][PRL-1:0]] = 1;
+      if (bad || (f & m) != 0 || (f | m) != '1) begin
+        $display("FAIL register check at %0d: twice free %b, free and mapped %x, lost %x", chk_n, bad, f & m, ~(f | m)); $finish; end
+    end
+  end
+`endif
+endmodule

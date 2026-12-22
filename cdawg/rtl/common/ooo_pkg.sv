@@ -71,6 +71,8 @@ package ooo_pkg;
   localparam int HL     = 200;         // path history bits
   localparam int NS     = 4;           // branch slots per fetch block
   localparam int RASL   = 5;           // log2 return stack entries
+  localparam int BSET   = 10;          // log2 sets of the branch target buffer
+  localparam int BTAG   = 14;
 
   // Queue indices carry a wrap bit so that age can be found by subtraction
   typedef logic [ROBL:0]   robid_t;
@@ -240,6 +242,22 @@ package ooo_pkg;
   } train_t;
 
   // shift a taken control transfer into the path history
+  // what the reorder buffer knows about an instruction besides its uop_t
+  typedef struct packed {
+    logic done_a, done_b;                    // executed; store data delivered
+    logic exc, replay, bnc;                  // exception; load read stale data; vector operation needs the serial unit
+    logic misp, taken;                       // branches
+    logic [4:0] cause, ff;                   // exception; floating-point flags
+    xlen_t tval, tgt;
+  } rstat_t;
+  // branch target buffer entry
+  typedef struct packed {
+    logic v; logic [BTAG-1:0] tag; logic [3:0] ofs; btype_t bt; logic [47:0] tgt;
+  } btb_t;
+  // L1 data cache lookup
+  typedef struct packed {logic hit; logic [2:0] way;} look_t;
+  function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
+  function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction     // vector instruction for the serial unit
   function automatic hist_t push_hist(input hist_t h, input logic [63:0] epc, input logic [63:0] tgt);
     logic [14:0] f;
     f = epc[15:1] ^ {tgt[13:1], 2'b0} ^ {5'b0, epc[25:16]};

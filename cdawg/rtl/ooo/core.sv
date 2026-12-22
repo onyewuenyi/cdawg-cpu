@@ -1,4 +1,4 @@
-// core.sv - CDAWG out-of-order core: rename, reorder buffer, scheduling, execution, commit
+// core.sv - CDAWG out-of-order core: connects the clusters; operand read, execution pipes, serial unit and commit
 //   fetch F2 F3 | IB/decode | rename+dispatch | select | operand read | execute | ... | commit
 // Explicit renaming onto one physical register file.  Every branch takes a checkpoint of the
 // rename map, so a misprediction recovers in one cycle, before the branch reaches commit.
@@ -103,7 +103,7 @@ module core import ooo_pkg::*; import cvw::*; (
   assign rw_ok = rw_res == 2'd0;
   ptw ptw(.clk, .rst, .flush(tlb_flush), .kill(satp_wr), .pmpcfg, .pmpaddr, .ireq_v(iw_v), .dreq_v(dw_v), .ireq_va(iw_va), .dreq_va(dw_va),
           .ireq_ctx(ictx), .dreq_ctx(dw_ns ? ns_ctx : dctx), .dreq_id(dw_id), .dreq_ns(dw_ns), .dbusy(dw_busy), .dns(dw_bns), .dvpn(dw_vpn), .ifill(iw_fill), .dfill(dw_fill), .fill(tlb_e),
-          .m_v(pw_v), .m_pa(pw_pa), .m_ack(pw_ack), .m_d(pw_d), .m_we(pw_we), .m_wd(pw_wd), .rv(rw_v), .rva(rtval[hi]), .racc(rw_acc), .rctx(rw_ctx),
+          .m_v(pw_v), .m_pa(pw_pa), .m_ack(pw_ack), .m_d(pw_d), .m_we(pw_we), .m_wd(pw_wd), .rv(rw_v), .rva(cr[0].tval), .racc(rw_acc), .rctx(rw_ctx),
           .rdone(rw_done), .rres(rw_res), .rgpa(rw_gpa), .rimp(rw_imp));
   always_ff @(posedge clk) if (rst || cf) begin
     tr_satp <= satp; tr_vsatp <= vsatp; tr_hgatp <= hgatp; tr_prv <= prv; tr_dprv <= dctx.prv; tr_virt <= virt; tr_dvirt <= dctx.v; tr_dpmm <= dctx.pmm;
@@ -113,195 +113,42 @@ module core import ooo_pkg::*; import cvw::*; (
               .rsp_data(ir_d), .ctx(ictx), .pmpcfg, .pmpaddr, .tlb_flush, .tlb_fflt(cf), .tlb_fill(iw_fill), .tlb_e,
               .walk_v(iw_v), .walk_va(iw_va), .ic_wait, .ev_icmiss(ev[0]), .ev_f3redir(ev[1]));
 
-  uop_t [DW-1:0]  du, dq;
+  uop_t [DW-1:0]  dq;
   logic [DW-1:0]  dqv;
-  logic           ren_go, dec_go;
-  logic [1:0]     fs;
+  logic           ren_go;
+  logic [1:0]     fs, vs;
   logic [2:0]     frm;
-  for (genvar i = 0; i < DW; i++) begin : dec
-    logic [31:0] x, xe; logic ill, ille;
-    wire cmop = ibo[i].rvc && (ibo[i].instr[15:0] & 16'hf8ff) == 16'h6081;           // c.mop.n does nothing
-    rvcexp exp(.i(ibo[i].instr), .o(xe), .ill(ille));
-    assign x = cmop ? 32'h13 : xe; assign ill = ille && !cmop;
-    decoder d(.f(ibo[i]), .i(x), .ill, .fs, .frm, .u(du[i]));
-  end
-  assign dec_go = !(|dqv) || ren_go;
-
-  // Vector instructions are split into 128-bit operations here.  vtype is followed in program order at decode;
-  // vsetvl with a register, and anything else the pipes cannot do, goes to the serial unit at the head of the ROB.
-  logic [1:0]          vs;
-  logic [6:0]          vstart;
-  logic [8:0]          dvt, dvt_n, avt;                // {vill, vtype}: at decode, next, committed
-  logic [8:0]          vtc [DW+1];
-  logic [2:0]          csub, csub_n;                   // operations of the oldest instruction already sent on
-  logic                vser;                           // an operation gave up: run its instruction serially
-  uop_t                vb [DW];
-  logic                vf [DW], vset [DW], vd0 [DW], vrd1 [DW], vk2 [DW];
-  logic [3:0]          vn [DW];
-  logic [1:0]          vhd [DW], vh1 [DW], vh2 [DW];
-  assign vtc[0] = dvt;
-  for (genvar i = 0; i < DW; i++) begin : vdc
-    logic [7:0] vto;
-    vdec vd(.u(du[i]), .vt(vtc[i][7:0]), .vill(vtc[i][8]), .von(vs != 0), .fon(fs != 0), .don(dot_en), .slow(vser || vstart != 0), .und(vund), .frm, .fast(vf[i]), .n(vn[i]),
-            .vto, .b(vb[i]), .hd(vhd[i]), .h1(vh1[i]), .h2(vh2[i]), .d0(vd0[i]), .rd1(vrd1[i]), .isset(vset[i]), .k2(vk2[i]));
-    assign vtc[i+1] = vf[i] && vset[i] ? {1'b0, vto} : vtc[i];
-  end
-  uop_t [DW-1:0]  cu;
-  logic [DW-1:0]  cuv;
-  always_comb begin
-    logic [2:0] ci, ck; logic stop;
-    ci = 0; ck = csub; stop = 0; cu = du; cuv = '0; dvt_n = dvt;
-    for (int q = 0; q < DW; q++)
-      if (!stop && ci < 3'(DW) && ibv[ci]) begin
-        uop_t r;
-        cuv[q] = 1;
-        r = vf[ci] ? vb[ci] : du[ci];
-        r.vt = vtc[ci+1][7:0]; r.vill = vtc[ci+1][8]; r.vset = vf[ci] && vset[ci];
-        dvt_n = vtc[ci+1];
-        if (vf[ci]) begin
-          r.vk = ck; r.first = ck == 0; r.last = 4'(ck) + 4'd1 == vn[ci];
-          if (vset[ci]) begin if (!r.last || !du[ci].rdv) r.rd = areg_t'(AVL); end
-          else begin
-            if (r.vlst) r.imm = 32'(ck) << 4;
-            if (r.rd[6]) r.rd = r.rd + (vd0[ci] ? 7'd0 : 7'(ck >> vhd[ci]));
-            if (r.rs2[6] && !vk2[ci]) r.rs2 = r.rs2 + 7'(ck >> vh2[ci]);
-            if (r.rs1[6]) r.rs1 = vrd1[ci] && ck != 0 ? r.rd : r.rs1 + (vrd1[ci] ? 7'd0 : 7'(ck >> vh1[ci]));
-            if (r.rdv && r.rd[6] && !r.vnold) r.rs3 = r.rd;
-          end
-        end
-        cu[q] = r;
-        if (r.last) begin ci = ci + 1; ck = 0; end else ck = ck + 1;
-        if (r.fu == FU_SYS && sysop_t'(r.op[4:0]) == S_VEC) stop = 1;       // what follows waits for it at rename
-      end
-    ibpop = dec_go ? ci : 3'd0; csub_n = ck;
-  end
-  logic [8:0] ck_vt [NCK];
-  always_ff @(posedge clk)
-    if (rst) begin csub <= 0; dvt <= 9'h100; end
-    else if (fe_redir.valid) begin csub <= 0; dvt <= cf ? avt : ck_vt[brd_ck[CKL-1:0]]; end
-    else if (dec_go) begin csub <= csub_n; dvt <= dvt_n; end
-  always_ff @(posedge clk)
-    if (rst || fe_redir.valid) dqv <= '0;
-    else if (dec_go) begin dqv <= cuv; dq <= cu; end
+  logic [6:0]     vstart;
+  logic [8:0]     avt, ck_vt;                // {vill, vtype}: committed; at the branch being recovered
+  logic           vser;                      // an operation gave up: run its instruction serially
+  decode_stage dec(.clk, .rst, .flush(fe_redir.valid), .vt_rec(cf ? avt : ck_vt), .ibo, .ibv, .ibpop, .fs, .vs, .frm, .vstart, .dot_en, .vund, .vser, .ren_go, .dqv, .dq);
 
   // ------------------------------------------------------------------ rename state
-  preg_t          rat [NAR], amt [NAR];
-  preg_t          ck_rat [NCK][NAR];
-  logic [PRL:0]   ck_fl [NCK];
-  lqid_t          ck_lq [NCK];
-  sqid_t          ck_sq [NCK];
-  ckid_t          ck_head, ck_tail;
-  preg_t          fl [NPR];                // free list ring; recovery just moves the head back
-  logic [PRL:0]   fl_head, fl_tail, fl_chead;
-  logic [2*NPR-1:0] prdy;                  // upper half: vector registers
-  localparam int NFL = NPR - 65, NVF = NVPR - 32;           // free at reset
-  logic [VPL-1:0] vfl [NVPR];
-  logic [VPL:0]   vfl_head, vfl_tail, vfl_chead, vflh_n, vflh_k [DW], ck_vfl [NCK];
-  function automatic preg_t map0(input int r); return r >= AVL ? preg_t'(64) : r >= 64 ? preg_t'(NPR + r - 64) : preg_t'(r); endfunction
   lqid_t          lq_tail, lq_head;
   sqid_t          sq_tail, sq_head, sq_cp;
-
-  // reorder buffer
-  uop_t           rb [NROB];
-  logic           rdone_a [NROB], rdone_b [NROB], rexc [NROB], rreplay [NROB], rbnc [NROB], rmisp [NROB], rtaken [NROB];
-  logic [4:0]     rcause [NROB];
-  logic [4:0]     rff [NROB];               // floating-point flags
-  xlen_t          rtval [NROB], rtgt [NROB];
+  logic [2*NPR-1:0] prdy;                  // register has its value; upper half: vector registers
+  uop_t [DW-1:0]  ru;
+  logic           regs_ok, ck_ok;
+  preg_t [NAR-1:0] amt;
+  // reorder buffer: its CW oldest entries, the first of them being the instruction at the head
   robid_t         rob_head, rob_tail;
   wire robid_t    rob_n = rob_tail - rob_head;
+  uop_t [CW-1:0]  cw;
+  rstat_t [CW-1:0] cr;
+  logic [CW-1:0]  cv;                      // committing
+  logic [3:0]     nc, nbr;
+  rename ren(.clk, .rst, .dqv, .dq, .rob_tail, .ru, .ren_go, .regs_ok, .ck_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
+             .rob_empty(rob_n == 0));
 
   logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy, iqv_rdy;
   // the serial unit changes registers in place, so later vector instructions wait at rename until it is done
   logic           sv_v, vecw;
   robid_t         sv_rob;
   always_comb begin vecw = 0; for (int i = 0; i < DW; i++) if (dqv[i] && (dq[i].isv || isser(dq[i]))) vecw = 1; end
-  function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
-  function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction
-  assign ren_go = |dqv && !cf && !(sv_v && vecw) && iqv_rdy && (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(DW) && !kill.valid && !brd.valid && rob_n <= robid_t'(NROB - DW)
-                  && (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(DW) && lqid_t'(lq_tail - lq_head) <= lqid_t'(NLQ - DW)
-                  && sqid_t'(sq_tail - sq_head) <= sqid_t'(NSQ - DW) && ckid_t'(ck_tail - ck_head) <= ckid_t'(NCK - DW)
+  assign ren_go = |dqv && !cf && !(sv_v && vecw) && iqv_rdy && regs_ok && ck_ok && !kill.valid && !brd.valid && rob_n <= robid_t'(NROB - DW)
+                  && lqid_t'(lq_tail - lq_head) <= lqid_t'(NLQ - DW)
+                  && sqid_t'(sq_tail - sq_head) <= sqid_t'(NSQ - DW)
                   && iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy;
-
-  function automatic logic isvr(input areg_t r); return r[6:5] == 2'b10; endfunction
-  // Loads do the add before them: if the base comes from an add, addi or sh[123]add of the same group, the load takes that
-  // instruction's operands and does not wait for it.  The add still executes.  When it overwrites its own operand, the load
-  // holds the old register in the same way as a move does.
-  // Move elimination: the new name shares the old one's register.  sh_* lists the registers that may have several names; one of
-  // those is not freed when a name is overwritten but marked, and a scan of the committed map then decides.  sm_* are the
-  // eliminated moves in flight, which that map does not show yet.
-  localparam int SHL = $clog2(NSH);
-  logic [NSH-1:0]     sh_v, sh_pend, sh_nv, sh_ref, sh_use;
-  preg_t              sh_p [NSH], sh_np [NSH];
-  logic [SHL-1:0]     sm_s [1 << NMVL], sm_ns [2];
-  logic [NMVL:0]      sm_head, sm_tail, smt_n, smt_k [DW], ck_sm [NCK];
-  uop_t [DW-1:0]  ru;
-  preg_t          rat_n [NAR];
-  preg_t          rat_k [DW][NAR];          // map after each instruction of the group
-  logic [PRL:0]   flh_n, flh_k [DW];
-  lqid_t          lqt_n, lqt_k [DW];
-  sqid_t          sqt_n, sqt_k [DW];
-  ckid_t          ckt_n;
-  always_comb begin
-    rat_n = rat; flh_n = fl_head; lqt_n = lq_tail; sqt_n = sq_tail; ckt_n = ck_tail; vflh_n = vfl_head;
-    smt_n = sm_tail; sh_nv = sh_v; sh_np = sh_p; sh_use = '0; sm_ns = '{default: '0};
-    for (int i = 0; i < DW; i++) begin
-      ru[i] = dq[i];
-      ru[i].rob = rob_tail + robid_t'(i);
-      ru[i].ps1 = rat_n[dq[i].rs1]; ru[i].ps2 = rat_n[dq[i].rs2]; ru[i].ps3 = rat_n[dq[i].rs3];
-      ru[i].ps4 = rat_n[dq[i].rs4]; ru[i].ps5 = rat_n[dq[i].rs5];
-      ru[i].lq = lqt_n; ru[i].sq = sqt_n; ru[i].ck = ckt_n;
-      ru[i].pd = '0; ru[i].pold = '0;
-      ru[i].mv = 0; ru[i].smr = 0; ru[i].ash = 0;
-      if (dqv[i] && dq[i].fu == FU_LD && !dq[i].isv) begin
-        int j; logic h1, h5, hit, got; logic [SHL-1:0] s; preg_t p;
-        j = -1; hit = 0; got = 0; s = '0;
-        for (int k = 0; k < i; k++) if (dqv[k] && dq[k].rdv && dq[k].rd == dq[i].rs1) j = k;
-        if (j >= 0 && dq[j].fu == FU_ALU && !ru[j].mv && !dq[j].w && !dq[j].usepc
-            && (dq[j].useimm ? dq[j].op == 6'(A_ADD) && !dq[j].uw && (&dq[j].imm[31:11] || !(|dq[j].imm[31:11]))
-                             : dq[j].op inside {6'(A_ADD), 6'(A_SH1ADD), 6'(A_SH2ADD), 6'(A_SH3ADD)})) begin
-          h1 = rat_n[dq[j].rs1] != ru[j].ps1;                          // operands that have lost their name since
-          h5 = !dq[j].useimm && rat_n[dq[j].rs2] != ru[j].ps2;
-          p = h1 ? ru[j].ps1 : ru[j].ps2;
-          for (int k = 0; k < NSH; k++) if (!sh_nv[k]) begin got = 1; s = SHL'(k); end
-          for (int k = 0; k < NSH; k++) if (sh_nv[k] && sh_np[k] == p) begin hit = 1; s = SHL'(k); end
-          if (!(h1 && h5 && ru[j].ps1 != ru[j].ps2) && (!(h1 || h5) || ((hit || got) && (NMVL+1)'(smt_n - sm_tail) < 2 && (NMVL+1)'(smt_n - sm_head) < (NMVL+1)'(1 << NMVL)))) begin
-            if (dq[j].useimm) begin ru[i].ps1 = ru[j].ps1; ru[i].imm = dq[i].imm + dq[j].imm; end
-            else begin
-              ru[i].ps1 = ru[j].ps2; ru[i].ps5 = ru[j].ps1; ru[i].uw = dq[j].uw;
-              ru[i].ash = dq[j].op == 6'(A_SH1ADD) ? 2'd1 : dq[j].op == 6'(A_SH2ADD) ? 2'd2 : dq[j].op == 6'(A_SH3ADD) ? 2'd3 : 2'd0;
-            end
-            if (h1 || h5) begin
-              ru[i].smr = 1; sh_nv[s] = 1; sh_np[s] = p; sh_use[s] = 1; sm_ns[1'(smt_n - sm_tail)] = s; smt_n = smt_n + 1;
-            end
-          end
-        end
-      end
-      if (dqv[i]) begin
-        if (dq[i].mv) begin
-          preg_t p; logic hit, got; logic [SHL-1:0] s;
-          p = rat_n[dq[i].rs1]; hit = 0; got = 0; s = '0;
-          for (int k = 0; k < NSH; k++) if (!sh_nv[k]) begin got = 1; s = SHL'(k); end
-          for (int k = 0; k < NSH; k++) if (sh_nv[k] && sh_np[k] == p) begin hit = 1; s = SHL'(k); end
-          if (p == 0) ru[i].mv = 1;                              // zero needs no register at all
-          else if ((hit || got) && (NMVL+1)'(smt_n - sm_tail) < 2 && (NMVL+1)'(smt_n - sm_head) < (NMVL+1)'(1 << NMVL)) begin
-            ru[i].mv = 1; ru[i].smr = 1; sh_nv[s] = 1; sh_np[s] = p; sh_use[s] = 1;
-            sm_ns[1'(smt_n - sm_tail)] = s; smt_n = smt_n + 1;
-          end
-          if (ru[i].mv) begin ru[i].fu = FU_NONE; ru[i].pold = rat_n[dq[i].rd]; ru[i].pd = p; rat_n[dq[i].rd] = p; end
-        end
-        if (dq[i].rdv && !ru[i].mv) begin
-          ru[i].pold = rat_n[dq[i].rd];
-          if (isvr(dq[i].rd)) begin ru[i].pd = {1'b1, PRL'(vfl[vflh_n[VPL-1:0]])}; vflh_n = vflh_n + 1; end
-          else begin ru[i].pd = fl[flh_n[PRL-1:0]]; flh_n = flh_n + 1; end
-          rat_n[dq[i].rd] = ru[i].pd;
-        end
-        if (dq[i].fu == FU_LD) lqt_n = lqt_n + 1;
-        if (dq[i].fu == FU_ST) sqt_n = sqt_n + 1;
-        if (dq[i].fu == FU_BR) ckt_n = ckt_n + 1;
-      end
-      rat_k[i] = rat_n; flh_k[i] = flh_n; vflh_k[i] = vflh_n; smt_k[i] = smt_n; lqt_k[i] = lqt_n; sqt_k[i] = sqt_n;
-    end
-  end
 
   // ------------------------------------------------------------------ wakeup and issue
   localparam int NI = 5;                   // ALU0/BR ALU1/BR ALU2 ALU3/MUL DIV
@@ -382,7 +229,6 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NI-1:0]    ex_v;  uop_t [NI-1:0]   ex;
   xlen_t [NI-1:0]   ex_a, ex_b;
   xlen_t [NALU-1:0] ex_y;
-  xlen_t            prf [NPR];
   logic             m2_v, m3_v; uop_t m2, m3; xlen_t m3_y;
   logic [NFP:0]     rf_v, fx_v;  uop_t [NFP:0] rf, fx;               // the last one is the divider
   xlen_t [NFP:0]    fx_a, fx_b, fx_c;
@@ -412,6 +258,30 @@ module core import ooo_pkg::*; import cvw::*; (
   localparam int NRP = VRP + 2*NVX + NLD + 1;
   preg_t [NRP-1:0] rp;
   xlen_t [NRP-1:0] rv;
+  localparam int NBY = NALU + 1 + NFP + NVX;          // results that go straight to a reader; also the first write ports
+  localparam int NWP = NBY + 2 + (NLD+1) + 2;         // then dividers, loads, vl and the serial unit
+  logic  [NBY-1:0] by_v;
+  logic  [NWP-1:0] wp_v;  preg_t [NWP-1:0] wp_p;  xlen_t [NWP-1:0] wp_d;
+  preg_t [CW+2:0]  ap;  xlen_t [CW+2:0] av;           // reads at the head: commit trace, operands of the serial unit, vl
+  int_regfile #(.NR(NRP), .NB(NBY), .NW(NWP), .NA(CW+3)) rf_int(.clk, .rst, .rp, .rv, .by_v, .wp_v, .wp_p, .wp_d, .ap, .av);
+  always_comb begin
+    for (int i = 0; i < CW; i++) ap[i] = preg_t'(cw[i].pd[PRL-1:0]);
+    ap[CW] = preg_t'(hu.ps1[PRL-1:0]); ap[CW+1] = preg_t'(hu.ps2[PRL-1:0]); ap[CW+2] = preg_t'(amt[AVL][PRL-1:0]);
+    for (int p = 0; p < NALU; p++) begin by_v[p] = ex_alu[p] && ex[p].rdv; wp_v[p] = by_v[p] && !dead(ex[p].rob); wp_p[p] = ex[p].pd; wp_d[p] = ex_y[p]; end
+    by_v[NALU] = m3_v && m3.rdv; wp_v[NALU] = by_v[NALU] && !dead(m3.rob); wp_p[NALU] = m3.pd; wp_d[NALU] = m3_y;
+    for (int p = 0; p < NFP; p++) begin
+      by_v[NALU+1+p] = f4_v[p] && f4[p].rdv; wp_v[NALU+1+p] = by_v[NALU+1+p] && !dead(f4[p].rob); wp_p[NALU+1+p] = f4[p].pd; wp_d[NALU+1+p] = f4_y[p];
+    end
+    for (int p = 0; p < NVX; p++) begin
+      by_v[NALU+1+NFP+p] = g_v[p][2] && g[p][2].rdv && !vlong(g[p][2]) && !g[p][2].pd[PRL];
+      wp_v[NALU+1+NFP+p] = by_v[NALU+1+NFP+p] && !dead(g[p][2].rob); wp_p[NALU+1+NFP+p] = g[p][2].pd; wp_d[NALU+1+NFP+p] = vxo[p];
+    end
+    wp_v[NBY] = div_done && !div_kill && divu.rdv;      wp_p[NBY] = divu.pd;    wp_d[NBY] = div_y;
+    wp_v[NBY+1] = fdiv_done && !fdiv_kill && fdivu.rdv; wp_p[NBY+1] = fdivu.pd; wp_d[NBY+1] = fdiv_y;
+    for (int p = 0; p <= NLD; p++) begin wp_v[NBY+2+p] = wb_v[p] && wb_rdv[p]; wp_p[NBY+2+p] = wb_p[p]; wp_d[NBY+2+p] = wb_d[p]; end
+    wp_v[NWP-2] = v_vlw; wp_p[NWP-2] = preg_t'(amt[AVL][PRL-1:0]); wp_d[NWP-2] = v_vld;
+    wp_v[NWP-1] = y_wr;  wp_p[NWP-1] = hu.pd;                      wp_d[NWP-1] = y_d;
+  end
   always_comb begin
     for (int p = 0; p < NI; p++) begin rp[2*p] = rr[p].ps1; rp[2*p+1] = rr[p].ps2; end
     for (int p = 0; p <= NLD; p++) rp[2*NI+p] = rm[p].ps1;
@@ -419,14 +289,6 @@ module core import ooo_pkg::*; import cvw::*; (
     for (int p = 0; p <= NFP; p++) begin rp[FRP+3*p] = rf[p].ps1; rp[FRP+3*p+1] = rf[p].ps2; rp[FRP+3*p+2] = rf[p].ps3; end
     for (int p = 0; p < NVX; p++) begin rp[VRP+2*p] = g[p][0].ps1; rp[VRP+2*p+1] = g[p][0].ps5; end
     for (int p = 0; p <= NLD; p++) rp[VRP+2*NVX+p] = rm[p].ps5;
-    for (int r = 0; r < NRP; r++) begin
-      rv[r] = prf[rp[r][PRL-1:0]];
-      for (int p = 0; p < NALU; p++) if (ex_alu[p] && ex[p].rdv && ex[p].pd == rp[r]) rv[r] = ex_y[p];
-      if (m3_v && m3.rdv && m3.pd == rp[r]) rv[r] = m3_y;
-      for (int p = 0; p < NFP; p++) if (f4_v[p] && f4[p].rdv && f4[p].pd == rp[r]) rv[r] = f4_y[p];
-      for (int p = 0; p < NVX; p++) if (g_v[p][2] && g[p][2].rdv && !vlong(g[p][2]) && g[p][2].pd == rp[r]) rv[r] = vxo[p];
-      if (rp[r] == '0) rv[r] = '0;
-    end
   end
 
   // vector registers: pipes read vs1 vs2 vd v0; memory operations v0, then the old destination; stores their data
@@ -627,7 +489,7 @@ module core import ooo_pkg::*; import cvw::*; (
   always_comb begin
     tlb_flush = '0;
     if (satp_mch) tlb_flush.v = 1;
-    else if (rw_v && rw_done && rw_ok) tlb_flush = '{1'b1, 1'b1, rtval[hi][58:12], 1'b0, 16'b0};      // what the TLBs hold is out of date
+    else if (rw_v && rw_done && rw_ok) tlb_flush = '{1'b1, 1'b1, cr[0].tval[58:12], 1'b0, 16'b0};      // what the TLBs hold is out of date
     else if (yst == Y_EX && hop == S_SFENCE && y_fin && !y_exc && hu.instr[31:25] != 7'h0c)
       tlb_flush = '{1'b1, hu.instr[19:15] != 0, sa[58:12], hu.instr[24:20] != 0, sb[15:0]};
     // entries are found by guest virtual address, so a fence on guest physical ones clears everything
@@ -635,8 +497,7 @@ module core import ooo_pkg::*; import cvw::*; (
                                                                             : '{1'b1, hu.instr[19:15] != 0, sa[58:12], hu.instr[24:20] != 0, sb[15:0]};
   end
   wire         head_v = rob_n != 0;
-  wire [ROBL-1:0] hi = rob_head[ROBL-1:0];
-  assign hu = rb[hi];
+  assign hu = cw[0];
   assign ns_v = yst == Y_EX && (y_mem || vm_v || (y_hv && !hlv_ill && !hl_gap));
   logic        v_fin, v_exc, v_mexc, v_dirty, vcw, vxsat;
   logic [3:0]  v_cause;
@@ -676,8 +537,8 @@ module core import ooo_pkg::*; import cvw::*; (
     ic_inval <= yst == Y_EX && hop == S_FENCEI && clean_done && !rst;
     if (rst || cf) yst <= Y_IDLE;
     else case (yst)
-      Y_IDLE: if (head_v && hu.fu == FU_SYS && !rdone_a[hi] && !irq_take && !trap) begin
-                yst <= Y_EX; sa <= hu.ps1 == 0 ? '0 : prf[hu.ps1[PRL-1:0]]; sb <= hu.ps2 == 0 ? '0 : prf[hu.ps2[PRL-1:0]]; svl <= prf[amt[AVL][PRL-1:0]][7:0];
+      Y_IDLE: if (head_v && hu.fu == FU_SYS && !cr[0].done_a && !irq_take && !trap) begin
+                yst <= Y_EX; sa <= hu.ps1 == 0 ? '0 : av[CW]; sb <= hu.ps2 == 0 ? '0 : av[CW+1]; svl <= av[CW+2][7:0];
               end
       Y_EX:   if (y_fin) begin yst <= Y_DONE; yret <= ret_pc; end
       default: yst <= Y_IDLE;
@@ -690,27 +551,26 @@ module core import ooo_pkg::*; import cvw::*; (
   logic       fp_dirty;
   csr csr(.clk, .rst, .dot_en, .acc(yst == Y_EX && y_csr && y_csrgo), .addr(hu.instr[31:20]), .op(hop == S_CSRRW ? 2'd0 : hop == S_CSRRS ? 2'd1 : 2'd2),
     .wen(y_wen), .wdata(hu.instr[14] ? 64'(hu.instr[19:15]) : sa), .rdata(csr_rd), .illegal(csr_ill), .virtual_(csr_vir),
-    .trap, .trap_int, .trap_cause(trap_int ? 5'(irq_cause) : rcause[hi]), .trap_pc(hu.pc), .trap_val(trap_int ? '0 : rtval[hi]), .trap_vec,
+    .trap, .trap_int, .trap_cause(trap_int ? 5'(irq_cause) : cr[0].cause), .trap_pc(hu.pc), .trap_val(trap_int ? '0 : cr[0].tval), .trap_vec,
     .trap_val2(gpf ? fgpa >> 2 : '0), .trap_inst(gpf && fimp != 0 ? (fimp == 2'd1 ? 64'h3000 : 64'h3020) : '0), .trap_gva(!trap_int && fgva),
     .mret(yst == Y_EX && hop == S_MRET && !mret_ill), .sret(yst == Y_EX && hop == S_SRET && !sret_ill), .ret_pc,
     .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .cbi_ill, .cbc_ill, .cbz_ill, .sinval_ill, .hfence_ill, .gfence_ill, .hlv_ill,
     .sret_vir, .wfi_vir, .sfence_vir, .sinval_vir, .cbi_vir, .cbc_vir, .cbz_vir, .hctx, .vsatp, .hgatp, .virt, .hev, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .vs, .v_dirty(v_dirty || cvdirty), .vcw, .vcd, .vl(64'(svl)), .vtype, .vstart, .vxrm, .vxsat, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
 
   // ------------------------------------------------------------------ commit
-  assign irq_take = irq && head_v && hu.first && !cf && !rdone_a[hi] && yst == Y_IDLE && !io_busy && !io_v;
-  logic [3:0]     nc, nbr, ncl;
+  assign irq_take = irq && head_v && hu.first && !cf && !cr[0].done_a && yst == Y_IDLE && !io_busy && !io_v;
+  logic [3:0]     ncl;
   // fences, instruction and data cache misses, branch recoveries, ordering replays, branches, loads, stores, instruction and data TLB fills
   assign hev = {4'(dw_fill), 4'(iw_fill), cm_st, cm_ld, nbr, 4'(ev[6]), 4'(ev[5]), 4'(ev[2]), 4'(ev[0]), 4'(yst == Y_EX && hop == S_FENCE && y_fin)};
-  logic [CW-1:0]  cv;
   logic           cflush, pfreal;                 // the fault at the head has been confirmed
   always_ff @(posedge clk) if (rst || trap || cf) pfreal <= 0; else if (rw_v && rw_done && !rw_ok) pfreal <= 1;
   // about the fault at the head: guest page fault; its address is a guest virtual one
-  wire            gpf  = rcause[hi] inside {5'd20, 5'd21, 5'd23};
-  wire            fgva = rcause[hi] inside {5'd0, 5'd1, 5'd3, 5'd12, 5'd20} ? virt
-                         : rcause[hi] inside {5'd4, 5'd5, 5'd6, 5'd7, 5'd13, 5'd15, 5'd21, 5'd23} && (y_hv || dctx.v);
-  assign rw_ctx = rcause[hi] == 5'd12 ? ictx : ns_ctx;
+  wire            gpf  = cr[0].cause inside {5'd20, 5'd21, 5'd23};
+  wire            fgva = cr[0].cause inside {5'd0, 5'd1, 5'd3, 5'd12, 5'd20} ? virt
+                         : cr[0].cause inside {5'd4, 5'd5, 5'd6, 5'd7, 5'd13, 5'd15, 5'd21, 5'd23} && (y_hv || dctx.v);
+  assign rw_ctx = cr[0].cause == 5'd12 ? ictx : ns_ctx;
   always_ff @(posedge clk) if (rw_v && rw_done) begin fgpa <= rw_gpa; fimp <= rw_imp; end
-  assign rw_acc = y_hx ? 2'd3 : rcause[hi] == 5'd12 ? 2'd2 : rcause[hi] == 5'd13 || (isys(hu) && hop == S_CBO && !hu.instr[22]) ? 2'd0 : 2'd1;
+  assign rw_acc = y_hx ? 2'd3 : cr[0].cause == 5'd12 ? 2'd2 : cr[0].cause == 5'd13 || (isys(hu) && hop == S_CBO && !hu.instr[22]) ? 2'd0 : 2'd1;
   xlen_t          cflush_pc;
   always_comb begin
     logic stop; logic [2:0] ncf;
@@ -719,25 +579,25 @@ module core import ooo_pkg::*; import cvw::*; (
     tr_v = '0; tr_rdv = '0; tr_pc = '0; tr_wd = '0; tr_instr = '0; tr_rd = '0; tr_sync = '0;
     if (irq_take) begin trap = 1; trap_int = 1; cflush = 1; cflush_pc = trap_vec; stop = 1; end
     for (int i = 0; i < CW; i++) begin
-      logic [ROBL-1:0] x; uop_t c;
-      x = ROBL'(rob_head + robid_t'(i)); c = rb[x];
+      uop_t c;
+      c = cw[i];
       // instructions past a branch that is being recovered this cycle are on the wrong path
-      if (!stop && robid_t'(i) < rob_n && rdone_a[x] && rdone_b[x] && !(kill.valid && younger(c.rob, kill.rob))) begin
-        if (rexc[x]) begin
+      if (!stop && robid_t'(i) < rob_n && cr[i].done_a && cr[i].done_b && !(kill.valid && younger(c.rob, kill.rob))) begin
+        if (cr[i].exc) begin
           stop = 1;
           if (i == 0) begin
             // a page fault is confirmed by a walk made after older stores have reached the cache: one of them may just have
             // made the page valid
-            if (rcause[x] inside {5'd12, 5'd13, 5'd15} && !pfreal) begin
+            if (cr[i].cause inside {5'd12, 5'd13, 5'd15} && !pfreal) begin
               rw_v = sq_idle; cflush = rw_v && rw_done && rw_ok; cflush_pc = c.pc;
             end else begin trap = 1; cflush = 1; cflush_pc = trap_vec; end
           end
         end
-        else if (rbnc[x] || rreplay[x]) begin stop = 1; if (i == 0) begin cflush = 1; cflush_pc = c.pc; end end
+        else if (cr[i].bnc || cr[i].replay) begin stop = 1; if (i == 0) begin cflush = 1; cflush_pc = c.pc; end end
         else if ((c.fu == FU_BR || c.bt != BT_COND) && ncf == 2) stop = 1;
         else begin
           cv[i] = 1; nc = nc + 1; if (c.last) ncl = ncl + 1;
-          fp_fl |= rff[x]; fp_dirty |= (c.rdv && c.rd[6:5] == 2'b01) || |rff[x];
+          fp_fl |= cr[i].ff; fp_dirty |= (c.rdv && c.rd[6:5] == 2'b01) || |cr[i].ff;
           if (c.vset) begin vtw = 1; vtd = c.vt; end
           if (c.isv && c.fu != FU_ST) cvdirty = 1;
           if (c.isv && c.fu == FU_ST) begin tr_vs[i] = 1; cs_i[i] = c.sq[SQL-1:0]; end
@@ -746,7 +606,7 @@ module core import ooo_pkg::*; import cvw::*; (
           if (c.fu == FU_BR) nbr = nbr + 1;
           if (c.fu == FU_BR || c.bt != BT_COND) begin
             train[ncf[0]] = '{1'b1, c.ftq, c.eofs, c.pc + (c.rvc ? 64'd0 : 64'd2), c.bt,
-                              c.fu == FU_BR ? rtaken[x] : 1'b1, c.fu == FU_BR ? rtgt[x] : c.ptgt, c.fu == FU_BR && rmisp[x]};
+                              c.fu == FU_BR ? cr[i].taken : 1'b1, c.fu == FU_BR ? cr[i].tgt : c.ptgt, c.fu == FU_BR && cr[i].misp};
             ncf = ncf + 1;
           end
           if (c.fu == FU_SYS) begin
@@ -756,39 +616,66 @@ module core import ooo_pkg::*; import cvw::*; (
                 || sysop_t'(c.op[4:0]) inside {S_FENCEI, S_SFENCE, S_HFENCE} || (isys(c) && sysop_t'(c.op[4:0]) == S_CBO && !c.instr[22]) || (isser(c) && c.instr[6:0] == 7'h57 && c.instr[14:12] == 3'd7)) begin cflush = 1; cflush_pc = c.pc + 64'd4; end
             if (sysop_t'(c.op[4:0]) inside {S_MRET, S_SRET}) begin cflush = 1; cflush_pc = yret; end
           end
-          tr_v[i] = c.last; tr_rdv[i] = c.rdv && c.rd < 7'd64; tr_pc[i] = c.pc; tr_instr[i] = c.instr; tr_rd[i] = c.rd[5:0]; tr_wd[i] = prf[c.pd[PRL-1:0]];
+          tr_v[i] = c.last; tr_rdv[i] = c.rdv && c.rd < 7'd64; tr_pc[i] = c.pc; tr_instr[i] = c.instr; tr_rd[i] = c.rd[5:0]; tr_wd[i] = av[i];
           tr_sync[i] = c.fu == FU_SYS;
         end
       end else stop = 1;
     end
     cinstr = ncl;
   end
-  assign tr_trap = trap; assign tr_int = trap_int; assign tr_cause = trap_int ? 5'(irq_cause) : rcause[hi]; assign tr_tval = rtval[hi];
+  assign tr_trap = trap; assign tr_int = trap_int; assign tr_cause = trap_int ? 5'(irq_cause) : cr[0].cause; assign tr_tval = cr[0].tval;
   always_ff @(posedge clk) begin
     cf <= cflush && !rst;
     cfd <= '{cflush && !rst, cflush_pc, ftq_head, 1'b0, BT_COND, 64'b0};
     if (cflush) begin
-      logic [ROBL-1:0] x;
-      x = nc == 0 ? hi : ROBL'(rob_head + robid_t'(nc) - 1'b1);
-      cfd.ftq <= rb[x].ftq;
+      cfd.ftq <= cw[nc == 0 ? 0 : 32'(nc) - 1].ftq;
     end
   end
 
-  // ------------------------------------------------------------------ state update
-  // a shared register none of whose names is in flight: free if the committed map no longer names it, ordinary again if it does once
-  logic [SHL-1:0] shc, sh_scan;
-  logic           shc_go, shc_one, shc_many;
+  // ------------------------------------------------------------------ results to the reorder buffer
+  localparam int NDN = NALU + 1 + 1 + NFP + 1 + 2*(NLD+1) + 2*NVX + 1 + 1;
+  localparam int NFF = NFP + 1 + NVX + 1;
+  localparam int NBN = NVX + NLD + 1;
+  logic [NDN-1:0]  dn_v;  robid_t [NDN-1:0] dn_rob;
+  logic [NFF-1:0]  ff_v;  robid_t [NFF-1:0] ff_rob;  logic [NFF-1:0][4:0] ff_d;
+  logic [NBN-1:0]  bn_v;  robid_t [NBN-1:0] bn_rob;
+  logic [NALU-1:0] br_v;  robid_t [NALU-1:0] br_rob;
+  robid_t [NSTD-1:0] sd_rob;
+  logic [NLD:0][4:0] lx_cause;
   always_comb begin
-    sh_ref = '0;
-    for (int k = 0; k < (1 << NMVL); k++) if (NMVL'(NMVL'(k) - sm_head[NMVL-1:0]) < (NMVL+1)'(sm_tail - sm_head)) sh_ref[sm_s[k]] = 1;
-    shc = sh_scan;
-    for (int k = 0; k < NSH; k++) if (sh_v[k] && sh_pend[k] && !sh_ref[k]) shc = SHL'(k);
-    shc_go = sh_v[shc] && !sh_ref[shc] && !(ren_go && sh_use[shc]);
-    for (int i = 0; i < CW; i++) if (cv[i] && rb[ROBL'(rob_head + robid_t'(i))].rdv && rb[ROBL'(rob_head + robid_t'(i))].pold == sh_p[shc]) shc_go = 0;
-    shc_one = 0; shc_many = 0;
-    for (int r = 0; r < 64; r++) if (amt[r] == sh_p[shc]) begin shc_many |= shc_one; shc_one = 1; end
+    int k;
+    for (int p = 0; p < NALU; p++) begin br_v[p] = ex_alu[p] && !dead(ex[p].rob); br_rob[p] = ex[p].rob; dn_v[p] = br_v[p]; dn_rob[p] = ex[p].rob; end
+    k = NALU;
+    dn_v[k] = m3_v && !dead(m3.rob);    dn_rob[k] = m3.rob;    k = k + 1;
+    dn_v[k] = div_done && !div_kill;    dn_rob[k] = divu.rob;  k = k + 1;
+    for (int p = 0; p < NFP; p++) begin
+      dn_v[k] = f4_v[p] && !dead(f4[p].rob); dn_rob[k] = f4[p].rob; ff_v[p] = dn_v[k]; ff_rob[p] = f4[p].rob; ff_d[p] = f4_fl[p]; k = k + 1;
+    end
+    dn_v[k] = fdiv_done && !fdiv_kill;  dn_rob[k] = fdivu.rob; ff_v[NFP] = dn_v[k]; ff_rob[NFP] = fdivu.rob; ff_d[NFP] = fdiv_fl; k = k + 1;
+    for (int p = 0; p <= NLD; p++) begin
+      dn_v[k] = wb_v[p];  dn_rob[k] = wb_rob[p];  k = k + 1;
+      dn_v[k] = mbn_v[p]; dn_rob[k] = mbn_rob[p]; k = k + 1;
+      bn_v[NVX+p] = mbn_v[p]; bn_rob[NVX+p] = mbn_rob[p];
+      lx_cause[p] = p == NLD ? (lx_pf[p] ? 5'd15 : 5'd7) : (lx_pf[p] ? 5'd13 : 5'd5);
+    end
+    for (int p = 0; p < NVX; p++) begin
+      bn_v[p] = vbnc[p] && !dead(g[p][1].rob); bn_rob[p] = g[p][1].rob;
+      dn_v[k] = g_v[p][2] && !vlong(g[p][2]) && !dead(g[p][2].rob); dn_rob[k] = g[p][2].rob; k = k + 1;
+      dn_v[k] = g_v[p][4] && vlong(g[p][4]) && !dead(g[p][4].rob);  dn_rob[k] = g[p][4].rob;
+      ff_v[NFP+1+p] = dn_v[k]; ff_rob[NFP+1+p] = g[p][4].rob; ff_d[NFP+1+p] = vfl4[p]; k = k + 1;
+    end
+    dn_v[k] = fr_done; dn_rob[k] = fr_u.rob; ff_v[NFF-1] = fr_done; ff_rob[NFF-1] = fr_u.rob; ff_d[NFF-1] = fr_fl; k = k + 1;
+    dn_v[k] = sta_v;   dn_rob[k] = sta_rob;
+    for (int p = 0; p < NSTD; p++) sd_rob[p] = rs[p].rob;
   end
+  rob #(.ND(NDN), .NF(NFF), .NB(NBN)) rob(.clk, .rst, .ren_go, .dqv, .ru, .dn_v, .dn_rob, .ff_v, .ff_rob, .ff_d, .br_v, .br_taken(ex_taken), .br_misp(NALU'(bmis)), .br_rob, .br_tgt(ex_tgt),
+    .lx_v, .lx_rob, .lx_tval, .lx_cause, .bn_v, .bn_rob, .viol_v, .viol_rob, .sd_v, .sd_rob,
+    .hd_v(y_fin), .hd_exc(y_exc), .hd_cause(y_cause), .hd_ffv(hop == S_VEC && !y_exc), .hd_ff(v_ffl),
+    .hd_tval(y_mem ? ns_a : y_hv && !hlv_ill ? (y_exc ? ns_a : '0) : (hop == S_VEC && v_mexc) ? pm(v_tval, dctx) : y_exc ? 64'(hu.instr) : '0),
+    .hc_v(rw_v && rw_done && rw_res[1]), .hc_cause(rw_res == 2'd3 ? cr[0].cause + 5'd8 : cr[0].cause == 5'd12 ? 5'd1 : cr[0].cause == 5'd13 ? 5'd5 : 5'd7),
+    .nc, .cf, .kill, .rob_head, .rob_tail, .cw, .cr);
 
+  // ------------------------------------------------------------------ wake-up and state update
   always_comb begin
     wk_v = '0; wk_p = '0;
     for (int p = 0; p < NALU; p++) begin wk_v[p] = is_v[p] && is_u[p].rdv && is_u[p].fu != FU_MUL; wk_p[p] = is_u[p].pd; end
@@ -808,153 +695,21 @@ module core import ooo_pkg::*; import cvw::*; (
 
   always_ff @(posedge clk)
     if (rst) begin
-      for (int i = 0; i < NAR; i++) begin rat[i] <= map0(i); amt[i] <= map0(i); end
-      for (int i = 0; i < NPR; i++) begin fl[i] <= preg_t'((i + 65) % NPR); prf[i] <= '0; end
-      for (int i = 0; i < NVPR; i++) vfl[i] <= VPL'(i + 32);
-      vfl_head <= 0; vfl_chead <= 0; vfl_tail <= (VPL+1)'(NVF); sv_v <= 0; vser <= 0;
-      sh_v <= '0; sh_pend <= '0; sm_head <= 0; sm_tail <= 0; sh_scan <= 0;
-      fl_head <= 0; fl_chead <= 0; fl_tail <= (PRL+1)'(NFL); prdy <= '1;
-      ck_head <= 0; ck_tail <= 0; lq_tail <= 0; sq_tail <= 0; rob_head <= 0; rob_tail <= 0; ftq_head <= 0;
+      sv_v <= 0; vser <= 0; prdy <= '1; ftq_head <= 0;
     end else begin
-      logic [PRL:0] ft, fc; logic [VPL:0] vft, vfc; logic [NMVL:0] smh;
-      // results
-      for (int p = 0; p < NALU; p++) if (ex_alu[p] && !dead(ex[p].rob)) begin
-        if (ex[p].rdv) prf[ex[p].pd] <= ex_y[p];
-        rdone_a[ex[p].rob[ROBL-1:0]] <= 1;
-        rtaken[ex[p].rob[ROBL-1:0]] <= ex_taken[p]; rtgt[ex[p].rob[ROBL-1:0]] <= ex_tgt[p];
-        if (p < 2) rmisp[ex[p].rob[ROBL-1:0]] <= bmis[p];
-      end
-      if (m3_v && !dead(m3.rob)) begin if (m3.rdv) prf[m3.pd] <= m3_y; rdone_a[m3.rob[ROBL-1:0]] <= 1; end
-      if (div_done && !div_kill) begin if (divu.rdv) prf[divu.pd] <= div_y; rdone_a[divu.rob[ROBL-1:0]] <= 1; end
-      for (int p = 0; p < NFP; p++) if (f4_v[p] && !dead(f4[p].rob)) begin
-        if (f4[p].rdv) prf[f4[p].pd] <= f4_y[p];
-        rdone_a[f4[p].rob[ROBL-1:0]] <= 1; rff[f4[p].rob[ROBL-1:0]] <= f4_fl[p];
-      end
-      if (fdiv_done && !fdiv_kill) begin
-        if (fdivu.rdv) prf[fdivu.pd] <= fdiv_y;
-        rdone_a[fdivu.rob[ROBL-1:0]] <= 1; rff[fdivu.rob[ROBL-1:0]] <= fdiv_fl;
-      end
-      for (int p = 0; p <= NLD; p++) begin
-        if (wb_v[p]) begin if (wb_rdv[p]) prf[wb_p[p]] <= wb_d[p]; rdone_a[wb_rob[p][ROBL-1:0]] <= 1; end
-        if (lx_v[p]) begin
-          rdone_a[lx_rob[p][ROBL-1:0]] <= 1; rexc[lx_rob[p][ROBL-1:0]] <= 1; rtval[lx_rob[p][ROBL-1:0]] <= lx_tval[p];
-          rcause[lx_rob[p][ROBL-1:0]] <= p == NLD ? (lx_pf[p] ? 5'd15 : 5'd7) : (lx_pf[p] ? 5'd13 : 5'd5);
-        end
-      end
-      for (int p = 0; p < NVX; p++) begin
-        if (vbnc[p] && !dead(g[p][1].rob)) rbnc[g[p][1].rob[ROBL-1:0]] <= 1;
-        if (g_v[p][2] && !vlong(g[p][2]) && !dead(g[p][2].rob)) begin
-          rdone_a[g[p][2].rob[ROBL-1:0]] <= 1;
-          if (g[p][2].rdv && !g[p][2].pd[PRL]) prf[g[p][2].pd[PRL-1:0]] <= vxo[p];
-        end
-        if (g_v[p][4] && vlong(g[p][4]) && !dead(g[p][4].rob)) begin rdone_a[g[p][4].rob[ROBL-1:0]] <= 1; rff[g[p][4].rob[ROBL-1:0]] <= vfl4[p]; end
-      end
-      if (fr_done) begin rdone_a[fr_u.rob[ROBL-1:0]] <= 1; rff[fr_u.rob[ROBL-1:0]] <= fr_fl; end
-      for (int p = 0; p <= NLD; p++) if (mbn_v[p]) begin rdone_a[mbn_rob[p][ROBL-1:0]] <= 1; rbnc[mbn_rob[p][ROBL-1:0]] <= 1; end
-      if (v_vlw) prf[amt[AVL][PRL-1:0]] <= v_vld;
-      if (sta_v) rdone_a[sta_rob[ROBL-1:0]] <= 1;
-      for (int p = 0; p < NSTD; p++) if (sd_v[p]) rdone_b[rs[p].rob[ROBL-1:0]] <= 1;
-      for (int p = 0; p < 2; p++) if (viol_v[p]) rreplay[viol_rob[p][ROBL-1:0]] <= 1;
-      if (y_fin) begin
-        rdone_a[hi] <= 1; rexc[hi] <= y_exc; rcause[hi] <= y_cause;
-        if (hop == S_VEC && !y_exc) rff[hi] <= v_ffl;
-        rtval[hi] <= y_mem ? ns_a : y_hv && !hlv_ill ? (y_exc ? ns_a : '0) : (hop == S_VEC && v_mexc) ? pm(v_tval, dctx) : y_exc ? 64'(hu.instr) : '0;
-        if (y_wr) prf[hu.pd] <= y_d;
-      end
-      if (rw_v && rw_done && rw_res == 2'd2) rcause[hi] <= rcause[hi] == 5'd12 ? 5'd1 : rcause[hi] == 5'd13 ? 5'd5 : 5'd7;
-      if (rw_v && rw_done && rw_res == 2'd3) rcause[hi] <= rcause[hi] + 5'd8;
       for (int w = 0; w < NW; w++) if (wk_v[w]) prdy[wk_p[w]] <= 1;
 
-      // rename and dispatch
-      if (ren_go) begin
-        logic [2:0] n;
-        n = 0;
-        rat <= rat_n; fl_head <= flh_n; vfl_head <= vflh_n; lq_tail <= lqt_n; sq_tail <= sqt_n; ck_tail <= ckt_n;
-        for (int i = 0; i < DW; i++) if (dqv[i]) begin
-          logic [ROBL-1:0] x;
-          x = ru[i].rob[ROBL-1:0]; n = n + 1;
-          rb[x] <= ru[i];
-          rdone_a[x] <= ru[i].fu == FU_NONE; rdone_b[x] <= ru[i].fu != FU_ST;
-          rexc[x] <= ru[i].exc; rcause[x] <= ru[i].cause; rreplay[x] <= 0; rbnc[x] <= 0; rmisp[x] <= 0; rff[x] <= 0;
-          rtval[x] <= ru[i].cause == 5'd2 ? 64'(ru[i].imm) : ru[i].cause inside {5'd1, 5'd12} ? ru[i].pc + 64'(ru[i].imm) : ru[i].cause == 5'd3 ? ru[i].pc : '0;
-          if (ru[i].rdv && !ru[i].mv) prdy[ru[i].pd] <= 0;
-          if (ru[i].fu == FU_BR) begin
-            ck_rat[ru[i].ck[CKL-1:0]] <= rat_k[i]; ck_fl[ru[i].ck[CKL-1:0]] <= flh_k[i]; ck_vfl[ru[i].ck[CKL-1:0]] <= vflh_k[i]; ck_sm[ru[i].ck[CKL-1:0]] <= smt_k[i]; ck_vt[ru[i].ck[CKL-1:0]] <= {ru[i].vill, ru[i].vt};
-            ck_lq[ru[i].ck[CKL-1:0]] <= lqt_k[i]; ck_sq[ru[i].ck[CKL-1:0]] <= sqt_k[i];
-          end
-        end
-        rob_tail <= rob_tail + robid_t'(n);
-        sm_tail <= smt_n; sh_v <= sh_nv; sh_p <= sh_np;
-        for (int k = 0; k < 2; k++) if ((NMVL+1)'(smt_n - sm_tail) > (NMVL+1)'(k)) sm_s[NMVL'(sm_tail + (NMVL+1)'(k))] <= sm_ns[k];
-      end
-
-      // commit
-      ft = fl_tail; fc = fl_chead; vft = vfl_tail; vfc = vfl_chead; smh = sm_head;
-      for (int i = 0; i < CW; i++) if (cv[i]) begin
-        logic [ROBL-1:0] x;
-        x = ROBL'(rob_head + robid_t'(i));
-        ftq_head <= rb[x].ftq;
-        if (rb[x].smr) smh = smh + 1;
-        if (rb[x].rdv) begin 
-          amt[rb[x].rd] <= rb[x].pd;
-          if (rb[x].pold[PRL]) begin vfl[vft[VPL-1:0]] <= rb[x].pold[VPL-1:0]; vft = vft + 1; vfc = vfc + 1; end
-          else begin
-            logic sh;
-            sh = rb[x].pold == 0;
-            for (int k = 0; k < NSH; k++) if (sh_v[k] && sh_p[k] == rb[x].pold) begin sh = 1; sh_pend[k] <= 1; end
-            if (!sh) begin fl[ft[PRL-1:0]] <= rb[x].pold; ft = ft + 1; end
-            if (!rb[x].mv) fc = fc + 1;
-          end
-        end
-      end
-      // one shared register is looked up in the committed map per cycle
-      sh_scan <= sh_scan + 1; sm_head <= smh;
-      if (shc_go) begin
-        if (shc_many) sh_pend[shc] <= 0;
-        else begin
-          sh_v[shc] <= 0; sh_pend[shc] <= 0;
-          if (!shc_one && sh_pend[shc]) begin fl[ft[PRL-1:0]] <= sh_p[shc]; ft = ft + 1; end
-        end
-      end
-      fl_tail <= ft; fl_chead <= fc; vfl_tail <= vft; vfl_chead <= vfc;
-      rob_head <= rob_head + robid_t'(nc);
-      ck_head <= ck_head + ckid_t'(nbr);
+      if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && ru[i].rdv && !ru[i].mv) prdy[ru[i].pd] <= 0;
+      for (int i = 0; i < CW; i++) if (cv[i]) ftq_head <= cw[i].ftq;
 
       // the serial vector instruction in flight, if any
       if (cf || (sv_v && kill.valid && younger(sv_rob, kill.rob))) sv_v <= 0;
       else if (sv_v && nc != 0 && sv_rob - rob_head < robid_t'(nc)) sv_v <= 0;
       else if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && isser(ru[i])) begin sv_v <= 1; sv_rob <= ru[i].rob; end
       if (trap) vser <= 0;
-      else if (cflush && nc == 0 && rbnc[hi] && !rexc[hi]) vser <= 1;
-      else for (int i = 0; i < CW; i++) if (cv[i] && isser(rb[ROBL'(rob_head + robid_t'(i))])) vser <= 0;
-
-      // recovery
-      if (cf) begin
-        rat <= amt; fl_head <= fl_chead; vfl_head <= vfl_chead; sm_tail <= smh; rob_tail <= rob_head; lq_tail <= lq_head; sq_tail <= sq_cp; ck_tail <= ck_head;
-      end else if (kill.valid) begin
-        rat <= ck_rat[brd_ck[CKL-1:0]]; fl_head <= ck_fl[brd_ck[CKL-1:0]]; vfl_head <= ck_vfl[brd_ck[CKL-1:0]]; sm_tail <= ck_sm[brd_ck[CKL-1:0]]; rob_tail <= kill.rob + 1;
-        lq_tail <= ck_lq[brd_ck[CKL-1:0]]; sq_tail <= ck_sq[brd_ck[CKL-1:0]]; ck_tail <= brd_ck + 1;
-      end
+      else if (cflush && nc == 0 && cr[0].bnc && !cr[0].exc) vser <= 1;
+      else for (int i = 0; i < CW; i++) if (cv[i] && isser(cw[i])) vser <= 0;
     end
-
-`ifdef CDAWG_CHECK
-  // with nothing in flight, every scalar register but 0 is free or named by the map, not both, and free only once
-  // (a shared one may also be waiting for its scan)
-  int chk_n = 0, chk_mv = 0; logic chk_said = 0;
-  always_ff @(posedge clk) if (!rst) begin
-    for (int i = 0; i < CW; i++) if (cv[i] && rb[ROBL'(rob_head + robid_t'(i))].mv) chk_mv = chk_mv + 1;
-    if (rob_n == 0 && !cf && fl_head == fl_chead) begin
-      logic [NPR-1:0] f, m; logic bad;
-      f = '0; m = '0; bad = 0; chk_n = chk_n + 1;
-      if (chk_mv >= 1000 && !chk_said) begin chk_said = 1; $display("register check: passed %0d times, over %0d eliminated moves", chk_n, chk_mv); end
-      for (logic [PRL:0] k = fl_head; k != fl_tail; k++) begin if (f[fl[k[PRL-1:0]][PRL-1:0]]) bad = 1; f[fl[k[PRL-1:0]][PRL-1:0]] = 1; end
-      for (int r = 0; r < NAR; r++) if (!amt[r][PRL]) m[amt[r][PRL-1:0]] = 1;
-      for (int k = 0; k < NSH; k++) if (sh_v[k] && sh_pend[k] && !f[sh_p[k][PRL-1:0]]) m[sh_p[k][PRL-1:0]] = 1;
-      if (bad || (f & m) != 0 || (f | m) != '1) begin
-        $display("FAIL register check at %0d: twice free %b, free and mapped %x, lost %x", chk_n, bad, f & m, ~(f | m)); $finish; end
-    end
-  end
-`endif
 
   logic recov;                              // refilling after a squash
   always_ff @(posedge clk) recov <= !rst && (kill.valid || brd.valid || cf || (recov && !(|dqv)));
@@ -976,6 +731,6 @@ module core import ooo_pkg::*; import cvw::*; (
   assign ev[8] = ren_go; assign ev[9] = |dqv && !ren_go; assign ev[10] = !(|dqv);
   assign ev[11] = rob_n > robid_t'(NROB - DW); assign ev[12] = !(iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy);
   assign ev[13] = |dw_busy;                                                       // data page walk under way
-  assign ev[14] = head_v && !rdone_a[hi] && hu.fu == FU_LD;                      // the oldest instruction is a load without its data
+  assign ev[14] = head_v && !cr[0].done_a && hu.fu == FU_LD;                      // the oldest instruction is a load without its data
   assign ev[15] = yst == Y_EX && hop == S_VEC;                                   // a vector instruction runs one element at a time
 endmodule
