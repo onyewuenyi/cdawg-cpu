@@ -93,6 +93,13 @@ physical registers instead of 512, and schedulers, queues and predictor tables a
 
 Area, energy and clock speed have not been measured for either.
 
+## TODO before merging to main
+
+- [ ] Boot Linux on the CDAWG core. Needs a kernel and root filesystem image, built with `linux/` (Buildroot) on a Linux host or
+      in Docker. Not attempted yet.
+- [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
+      `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
+
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.
