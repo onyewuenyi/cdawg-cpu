@@ -47,6 +47,7 @@ Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md).
     bench/run_vec.sh             # six loops, scalar against vector
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan
+    bench/run_ai.sh              # prefill, decode, attention, embedding lookup, tokenizer, graph search, and what limits each (about 75 s)
     build/Vcdawg_top [+stats] [+trace=N] [+lat=N] [+nopf] [+nocheck] prog.elf
 
 To rebuild the architecture tests after changing the ISA, edit `MISSING` in `make_act_config.py`, run it, then in

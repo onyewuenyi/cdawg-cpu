@@ -961,7 +961,9 @@ module core import ooo_pkg::*; import cvw::*; (
   assign ev[5] = kill.valid; assign ev[6] = |viol_v; assign ev[7] = cf;
   assign ev[8] = ren_go; assign ev[9] = |dqv && !ren_go; assign ev[10] = !(|dqv);
   assign ev[11] = rob_n > robid_t'(NROB - DW); assign ev[12] = !(iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy);
-  assign ev[15:13] = '0;
+  assign ev[13] = dw_busy;                                                       // data page walk under way
+  assign ev[14] = head_v && !rdone_a[hi] && hu.fu == FU_LD;                      // the oldest instruction is a load without its data
+  assign ev[15] = yst == Y_EX && hop == S_VEC;                                   // a vector instruction runs one element at a time
 endmodule
 
 // Compressed-instruction expansion, reusing Wally's decompressor

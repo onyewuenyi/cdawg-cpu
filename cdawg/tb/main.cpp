@@ -50,7 +50,7 @@ static bool load_elf(const char* fn, vector<uint8_t>& ram, Elf& e) {
   return true;
 }
 static const char* EV[18] = {"I$ misses", "F3 redirects", "D$ misses", "L1 prefetches", "store forwards", "mispredicts", "order violations", "commit flushes",
-  "rename cycles", "rename stalled", "no instructions", "ROB full", "IQ full", "", "", "", "L2 misses", "L2 prefetches"};
+  "rename cycles", "rename stalled", "no instructions", "ROB full", "IQ full", "page walk busy", "load at ROB head", "serial vector busy", "L2 misses", "L2 prefetches"};
 
 int main(int argc, char** argv) {
   u64 maxc = 50000000; int lat = 100; bool nopf = false, vund = false, check = true, stats = false; long trace = 0; vector<string> elfs; string sig;
@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     std::fill(ram.begin(), ram.end(), 0); Elf e;
     if (!load_elf(fn.c_str(), ram, e)) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
     iss.ram = ram; iss.reset(e.entry);
-    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
+    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0, bus = 0, rds = 0, wrs = 0, occ = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
     u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0, ier = 0; Plic plic; bool resync = false; int res = -1; string why;
     t.nopf = nopf; t.vund = vund; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
         t.io_rd = r; }
       t.io_ack = t.io_v; t.eval();
       // observe
-      if (t.m_v && t.m_rdy) { u64 a = (u64)t.m_line << 6; busy = cyc + 2;
+      if (t.m_v && t.m_rdy) { u64 a = (u64)t.m_line << 6; busy = cyc + 2; if (win != 2) t.m_we ? wrs++ : rds++;
         if (t.m_we) { if (a >= RAM_BASE && a < RAM_BASE + RAM_SIZE) memcpy(&ram[a - RAM_BASE], &t.m_wd, 64); }
         else q.push_back({cyc + lat, (int)t.m_id, t.m_line}); }
       if (t.mr_v && t.mr_rdy) q.pop_front();
@@ -102,10 +102,10 @@ int main(int argc, char** argv) {
         u64 d = t.st_data;
         if (t.st_size == 3 && d >> 48 == 0x0101) putchar((int)(d & 255));
         else if (d & 1) { res = (d & 0xffffffff) == 1 ? 0 : 1; if (res) why = "tohost = " + std::to_string(d & 0xffffffff); } }
-      if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); disp = 0; cyc0 = cyc; inst0 = inst; win = 0; }
+      if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); disp = bus = rds = wrs = occ = 0; cyc0 = cyc; inst0 = inst; win = 0; }
       if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += t.ev >> k & 1;
-      disp += t.td_n; td[t.td_why] += DW - t.td_n; }
+      occ += q.size(); bus += cyc < busy; disp += t.td_n; td[t.td_why] += DW - t.td_n; }
       for (int k = 0; k < 8; k++) {
         if (t.tr_vs >> k & 1 && check) {                       // a piece of a fast vector store reaches the model's memory in program order
           u64 a, l; uint8_t d[16]; u32 m = ((uint16_t*)&t.tr_vsm)[k];
@@ -141,7 +141,18 @@ int main(int argc, char** argv) {
       static const char* W[12] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB full", "integer scheduler", "memory scheduler",
         "store-data scheduler", "FP scheduler", "load queue", "store queue", "registers/checkpoints"};
       u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = (double)DW * wc; printf("  -- dispatch slots, %% of %llu cycles x %d\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, DW, "committed", 100 * wi / n, "wrong path", 100 * (double)(s64)(disp - wi) / n);
-      for (int k = 1; k < 12; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n); }
+      for (int k = 1; k < 12; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n);
+      // What limits the program.  Retiring over 60% of the slots counts as busy; otherwise the largest loss decides, and a full
+      // window or scheduler is explained by what the oldest instruction and the memory bus were doing.
+      auto P = [&](u64 x) { return 100.0 * x / wc; }; double front = 100 * (td[2] + td[3]) / n, spec = 100 * (td[1] + (double)(s64)(disp - wi)) / n, back = 0, ret = 100 * wi / n;
+      for (int k = 4; k < 12; k++) back += 100 * td[k] / n;
+      double line = 64.0 * (rds + wrs) / wc, lat_ = rds ? (double)occ / rds : 0;
+      printf("  -- memory: %.1f bytes/cycle, bus busy %.1f%%, %.1f reads in flight, %.0f cycles each; load at ROB head %.1f%%, page walk %.1f%%, serial vector %.1f%% of cycles\n",
+        line, P(bus), (double)occ / wc, lat_, P(ev[14]), P(ev[13]), P(ev[15]));
+      const char* c = ret > 60 ? "nothing much: busy" : front > spec && front > back ? (td[2] > td[3] ? "instruction cache" : "fetch bandwidth") : spec > back ? "branch prediction"
+        : P(ev[15]) > 30 ? "serial vector engine" : P(bus) > 80 ? "memory bandwidth" : P(ev[13]) > 50 ? "address translation" : P(ev[14]) > 40 && rds * 100 > wc / 10 ? "memory latency"
+        : "dependencies or execution units";
+      printf("  limited by  %s (front end %.0f%%, speculation %.0f%%, back end %.0f%% of slots)\n", c, front, spec, back); }
     fflush(stdout);
   }
   return fails ? 1 : 0;
