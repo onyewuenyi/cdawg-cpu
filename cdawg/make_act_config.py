@@ -7,9 +7,9 @@ import re, shutil
 from pathlib import Path
 here = Path(__file__).resolve().parent
 src, dst = here.parent / "config/rv64gc/act", here / "act"
-MISSING = """Zic64b Zicbom Zicbop Zicboz Zbkb Zbkx Zknh Zknd Zkne Zkt
-             Svadu Svpbmt""".split()
-PARAMS = """CACHE_BLOCK_SIZE FORCE_UPGRADE_CBO_INVAL_TO_FLUSH""".split()
+MISSING = "Zbkb Zbkx Zknh Zknd Zkne".split()
+ADDED = {"Zabha": "1.0.0", "Zawrs": "1.0.0", "Zimop": "1.0.0", "Zcmop": "1.0.0"}      # beyond Wally's
+PARAMS = []
 dst.mkdir(exist_ok=True)
 y = (src / "cvw-rv64gc.yaml").read_text()
 y = y.replace("name: cvw-rv64gc", "name: cdawg").replace("The rv64gc configuration of Core-V Wally; RVA22S64 compliant",
@@ -20,6 +20,9 @@ for e in MISSING:
 VEC = "V Zve32x Zve32f Zve64x Zve64f Zve64d Zvfh Zvfhmin Zvbb Zvbc Zvkb Zvkg Zvkned Zvknha Zvknhb Zvksed Zvksh Zvl32b Zvl64b Zvl128b".split()
 y, n = re.subn(r"^(  - \{ name: Zicsr, .*\n)", r"\1" + "".join(f'  - {{ name: {e}, version: "= 1.0.0" }}\n' for e in VEC), y, flags=re.M)
 assert n == 1
+y = re.sub(r"^(  - \{ name: Zicsr, .*\n)", r"\1" + "".join(f'  - {{ name: {e}, version: "= {v}" }}\n' for e, v in ADDED.items()), y, flags=re.M)
+y = y.replace("  CACHE_BLOCK_SIZE: 64\n", "  CACHE_BLOCK_SIZE: 64\n  ZAWRS_NTO_IS_NOP: true\n")
+y = y.replace("FORCE_UPGRADE_CBO_INVAL_TO_FLUSH: false", "FORCE_UPGRADE_CBO_INVAL_TO_FLUSH: true")
 y = y.replace("MSTATUS_VS_LEGAL_VALUES: [0]", """MSTATUS_VS_LEGAL_VALUES: [0, 1, 2, 3]
   VLEN: 128
   ELEN: 64
@@ -65,6 +68,15 @@ for e in MISSING:
     if n != 1:
         print(f"note: {e} not switched off in sail.json ({n} matches)")
 s, n = re.subn(r'"support_level": "Disabled"', '"support_level": "Full"', s); assert n == 1
+for e in ADDED:
+    s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )false', r"\1true", s); assert n == 1, e
+s = re.sub(r'("[ns]to": \{\s*"is_nop": )false', r"\1true", s)
+# pages marked uncached: no atomics or cbo.zero, and misaligned accesses fault
+unc = """{ "Some": { "coherent": true, "executable": true, "readable": true, "writable": true,
+        "misaligned_exceptions": { "load_store": { "Some": "AccessFault" }, "vector": { "Some": "AccessFault" }, "amo": "AccessFault", "lrsc": "AccessFault" },
+        "atomic_support": "AMONone", "misaligned_atomicity_granule_size_exp": 0, "vector_misaligned_atomicity_granule_size_exp": 0,
+        "reservability": "RsrvNone", "supports_cbo_zero": false, "supports_pte_read": true, "supports_pte_write": true } }"""
+s, n = re.subn(r'("(?:nc|io)_overrides": )\{ "None": null \}', lambda m: m[1] + unc, s); assert n == 2
 for e in "Zvfh Zvfhmin Zvbb Zvbc Zvkb Zvkg Zvkned Zvknha Zvknhb Zvksed Zvksh".split():
     s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )false', r"\1true", s); assert n == 1, e
 s, n = re.subn(r'"vs_legal_states": "[A-Za-z_]*"', '"vs_legal_states": "ExtContext_FourState"', s); assert n == 1

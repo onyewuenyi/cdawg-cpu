@@ -135,13 +135,13 @@ module decoder import ooo_pkg::*; (
         r1 = !(i[31:27] == 5'b11110 && i[20]); f1 = !(i[31:27] inside {5'b11010, 5'b11110});   // fli reads nothing
         r2 = i[31:27] inside {5'b00000, 5'b00001, 5'b00010, 5'b00011, 5'b00100, 5'b00101, 5'b10100}; f2 = 1;
       end
-      7'b0001111: begin u.fu = FU_SYS; u.op = (f3 == 1) ? 6'(S_FENCEI) : 6'(S_FENCE); bad = f3[2:1] != 0 && f3 != 3'd2;
-                        if (f3 == 3'd2) bad = 1; end
+      7'b0001111: begin u.fu = FU_SYS; u.op = (f3 == 1) ? 6'(S_FENCEI) : 6'(S_FENCE); bad = f3[2:1] != 0;
+                        if (f3 == 3'd2) begin u.op = 6'(S_CBO); r1 = 1; bad = i[11:7] != 0 || !(i[31:20] inside {12'd0, 12'd1, 12'd2, 12'd4}); end end
       7'b0101111: begin
-        u.fu = FU_SYS; r1 = 1; r2 = 1; rd = 1; u.msize = f3[1:0]; u.op = 6'(S_AMO); bad = f3[2:1] != 2'b01;
+        u.fu = FU_SYS; r1 = 1; r2 = 1; rd = 1; u.msize = f3[1:0]; u.op = 6'(S_AMO); bad = f3[2];
         case (i[31:27])
-          5'b00010: begin u.op = 6'(S_LR); r2 = 0; if (i[24:20] != 0) bad = 1; end
-          5'b00011: u.op = 6'(S_SC);
+          5'b00010: begin u.op = 6'(S_LR); r2 = 0; if (i[24:20] != 0 || !f3[1]) bad = 1; end
+          5'b00011: begin u.op = 6'(S_SC); if (!f3[1]) bad = 1; end
           5'b00001, 5'b00000, 5'b00100, 5'b01100, 5'b01000, 5'b10000, 5'b10100, 5'b11000, 5'b11100: ;
           default: bad = 1;
         endcase
@@ -155,9 +155,11 @@ module decoder import ooo_pkg::*; (
             32'h30200073: u.op = 6'(S_MRET);
             32'h10200073: u.op = 6'(S_SRET);
             32'h10500073: u.op = 6'(S_WFI);
+            32'h00d00073, 32'h01d00073: u.fu = FU_ALU;                                 // wrs.nto, wrs.sto: end the wait at once
             default: if (((f7 == 7'h09 || f7 == 7'h0b) && i[11:7] == 0) || i == 32'h18000073 || i == 32'h18100073) begin u.op = 6'(S_SFENCE); r1 = f7 != 7'h0c; r2 = r1; end else bad = 1;
           endcase
-          3'b100: bad = 1;
+          3'b100: begin                                                              // may-be operations write zero
+            u.fu = FU_ALU; u.op = 6'(A_ADD); u.useimm = 1; rd = 1; bad = !i[31] || i[29:28] != 0 || !(i[25] || i[25:22] == 4'b0111); end
           default: begin r1 = !f3[2]; rd = 1;
             u.op = (f3[1:0] == 1) ? 6'(S_CSRRW) : (f3[1:0] == 2) ? 6'(S_CSRRS) : 6'(S_CSRRC); end
         endcase

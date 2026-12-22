@@ -739,16 +739,16 @@
     // If you enable this you also need to ensure `platform.cache_block_size_exp`
     // is 6, otherwise you will get a config validation error.
     "Zic64b": {
-      "supported": false
+      "supported": true
     },
     "Zicbom": {
-      "supported": false
+      "supported": true
     },
     "Zicbop": {
-      "supported": false
+      "supported": true
     },
     "Zicboz": {
-      "supported": false
+      "supported": true
     },
     "Ziccamoa": {
       "supported": true
@@ -793,7 +793,7 @@
       "supported": true
     },
     "Zimop": {
-      "supported": false
+      "supported": true
     },
     "Zmmul": {
       "supported": true
@@ -802,7 +802,7 @@
       "supported": true
     },
     "Zabha": {
-      "supported": false
+      "supported": true
     },
     "Zacas": {
       "supported": false
@@ -819,16 +819,16 @@
       "supported": false
     },
     "Zawrs": {
-      "supported": false,
+      "supported": true,
       // Whether `WRS.NTO` and `WRS.STO` behave as NOPS.  If they do
       // not, see above note for `platform.max_time_to_wait`.  If
       // Zawrs is not supported, these `is_nop` fields need to be
       // present but their boolean values are ignored.
       "nto": {
-        "is_nop": false
+        "is_nop": true
       },
       "sto": {
-        "is_nop": false
+        "is_nop": true
       }
     },
     "Zfa": {
@@ -862,7 +862,7 @@
       "supported": true
     },
     "Zcmop": {
-      "supported": false
+      "supported": true
     },
     "Zba": {
       "supported": true
@@ -910,7 +910,7 @@
       "supported": false
     },
     "Zkt": {
-      "supported": false
+      "supported": true
     },
     "Zhinx": {
       "supported": false
@@ -984,7 +984,7 @@
       "supported": true
     },
     "Svadu": {
-      "supported": false
+      "supported": true
     },
     "Svinval": {
       "supported": true
@@ -1086,15 +1086,21 @@
       "mcid_length": 12
     },
     "Svpbmt": {
-      "supported": false,
+      "supported": true,
       // Optional PMA overrides can be specified for `PBMT=NC` in
       // `nc_overrides` and `PBMT=IO` in `io_overrides`.  If an
       // override is used, all PMA fields under the `attributes` of a
       // memory region (in `memory.regions`) must be specified in
       // these overrides except `mem_type`, `cacheable`, and
       // `{read,write}_idempotent`.
-      "nc_overrides": { "None": null },
-      "io_overrides": { "None": null }
+      "nc_overrides": { "Some": { "coherent": true, "executable": true, "readable": true, "writable": true,
+        "misaligned_exceptions": { "load_store": { "Some": "AccessFault" }, "vector": { "Some": "AccessFault" }, "amo": "AccessFault", "lrsc": "AccessFault" },
+        "atomic_support": "AMONone", "misaligned_atomicity_granule_size_exp": 0, "vector_misaligned_atomicity_granule_size_exp": 0,
+        "reservability": "RsrvNone", "supports_cbo_zero": false, "supports_pte_read": true, "supports_pte_write": true } },
+      "io_overrides": { "Some": { "coherent": true, "executable": true, "readable": true, "writable": true,
+        "misaligned_exceptions": { "load_store": { "Some": "AccessFault" }, "vector": { "Some": "AccessFault" }, "amo": "AccessFault", "lrsc": "AccessFault" },
+        "atomic_support": "AMONone", "misaligned_atomicity_granule_size_exp": 0, "vector_misaligned_atomicity_granule_size_exp": 0,
+        "reservability": "RsrvNone", "supports_cbo_zero": false, "supports_pte_read": true, "supports_pte_write": true } }
     },
     // Wally's page-table walker does not cache invalid PTEs in the TLB, so Svvptc holds.
     "Svvptc": {

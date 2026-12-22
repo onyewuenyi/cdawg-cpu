@@ -7,8 +7,9 @@ CoreMark takes 154,439 cycles, against 482,759 on Wally's rv64gc running the sam
 core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
 
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm (counters read zero), Zifencei, Sstc,
+Zabha, Zawrs, Zimop, Zcmop, Zicbom, Zicboz, Zicbop,
 V (128-bit registers, 64-bit elements), Zvfh, Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/b, Zvksed, Zvksh,
-M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
+M/S/U modes, Sv39/Sv48/Sv57, Svade, Svadu, Svpbmt, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
 
 ## Pipeline
 
@@ -67,7 +68,8 @@ taken from the RTL, so those are covered only by the architecture tests.
 - Vector elements that a program marks as agnostic are filled with ones, as the standard allows. Sail keeps their old value; the
   simulator's `+vund` option does the same, for comparisons.
 - Linux has not been booted.
-- No Svadu or Svpbmt.
+- Pages that Svpbmt marks as uncached are read and written one access at a time, from the head of the reorder buffer. Atomics,
+  cbo.zero and misaligned accesses to them fault. Prefetch instructions and the Zawrs waits do nothing.
 - Not yet connected to Wally's uncore; the harness models memory and devices.
 
 ## Roadmap

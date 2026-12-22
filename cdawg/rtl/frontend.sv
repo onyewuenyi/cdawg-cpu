@@ -68,7 +68,7 @@ module frontend import ooo_pkg::*; (
   logic            t_hit, t_pf, t_af;
   logic [63:0]     f2_pa;
   tlb #(.N(32), .NP(1)) itlb(.clk, .rst, .flush(tlb_flush), .flush_flt(tlb_fflt), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(f2_v), .va(f2_pc),
-    .acc(2'd2), .hit(t_hit), .pf(t_pf), .af(t_af), .pa(f2_pa));
+    .acc(2'd2), .hit(t_hit), .pf(t_pf), .af(t_af), .pa(f2_pa), .nc());
   assign ic_wait = f2_v && !ihit;
   assign walk_v = f2_v && !t_hit; assign walk_va = f2_pc;
   wire             f2_fpf = t_hit && t_pf;

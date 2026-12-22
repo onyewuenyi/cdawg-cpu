@@ -41,6 +41,7 @@ module cdawg_top import ooo_pkg::*; (
   output logic [3:0] td_why,
   output logic [17:0] ev
 );
+  logic d_fl, d_inv, d_fdone;
   logic i_v, i_rdy, ir_v, d_v, d_we, d_rdy, dr_v, dr_rdy;
   logic [57:0] i_line, d_line;
   logic [1:0] i_id, ir_id;

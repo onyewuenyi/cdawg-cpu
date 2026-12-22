@@ -7,6 +7,8 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   input  logic [57:0]   d_line,
   input  logic [511:0]  d_wd,
   input  logic [3:0]    d_id,
+  input  logic          d_fl, d_inv,          // write the line to memory if dirty; also drop it
+  output logic          d_fdone,              // it has reached memory
   output logic          d_rdy,
   output logic          dr_v,
   output logic [3:0]    dr_id,
@@ -38,7 +40,7 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   logic [W-1:0]   val [1 << S], dir [1 << S], ref_ [1 << S];
   logic [511:0]   dat [W << S];
 
-  typedef struct packed {logic v; src_t src; logic we; logic [57:0] line; logic [3:0] id; logic [511:0] d;} req_t;
+  typedef struct packed {logic v; src_t src; logic we, fl, inv; logic [57:0] line; logic [3:0] id; logic [511:0] d;} req_t;
   req_t s1;
   typedef struct packed {logic v, sent, want; src_t src; logic [3:0] id; logic [57:0] line;} ms_t;
   ms_t ms [NM];
@@ -93,6 +95,7 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
     s1_go = 1;
     if (s1.v) begin
       if (mr_v) s1_go = 0;                                                   // a fill has the arrays
+      else if (s1.fl) s1_go = !mhit && !wfull;
       else if (s1.we) s1_go = hit || (!mhit && !(val[set][vic] && dir[set][vic] && wfull));
       else if (s1.src == SP) s1_go = 1;                                      // prefetches never wait
       else if (!hit) s1_go = mhit ? !ms[mi].want : mfree;
@@ -112,6 +115,7 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   assign ir_v = iw != ir;
   assign {ir_id, ir_d} = iq_[ir[4:0]];
 
+  logic       flp;                                                           // waiting for the write queue to empty
   logic       sv;
   logic [4:0] si;
   always_comb begin
@@ -121,9 +125,9 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   end
 
   always_ff @(posedge clk) begin
-    ev_miss <= 0; ev_pf <= 0;
+    ev_miss <= 0; ev_pf <= 0; d_fdone <= 0;
     if (rst) begin
-      s1 <= '0; ww <= 0; wr <= 0; dw <= 0; dr <= 0; iw <= 0; ir <= 0; strr <= 0;
+      s1 <= '0; ww <= 0; wr <= 0; dw <= 0; dr <= 0; iw <= 0; ir <= 0; strr <= 0; flp <= 0;
       for (int i = 0; i < (1 << S); i++) begin val[i] <= 0; dir[i] <= 0; ref_[i] <= 0; end
       for (int i = 0; i < NM; i++) ms[i] <= '0;
       for (int i = 0; i < LAT; i++) pipe[i] <= '0;
@@ -134,8 +138,8 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
       // accept
       if (s1_go) begin
         if (d_v) begin
-          s1 <= '{1'b1, SD, d_we, d_line, d_id, d_wd};
-          if (!d_we) begin
+          s1 <= '{1'b1, SD, d_we, d_fl, d_inv, d_line, d_id, d_wd};
+          if (!d_we && !d_fl) begin
             // follow or start an ascending stream
             logic f;
             f = 0;
@@ -146,9 +150,9 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
               end else if (!f && str[i].v && d_line == str[i].last) f = 1;
             if (!f) begin str[strr] <= '{1'b1, 1'b0, d_line, d_line + 58'd1}; strr <= strr + 1; end
           end
-        end else if (i_v) s1 <= '{1'b1, SI, 1'b0, i_line, {2'b0, i_id}, 512'b0};
+        end else if (i_v) s1 <= '{1'b1, SI, 1'b0, 1'b0, 1'b0, i_line, {2'b0, i_id}, 512'b0};
         else if (pv) begin
-          s1 <= '{1'b1, SP, 1'b0, str[pi].ptr, 4'b0, 512'b0};
+          s1 <= '{1'b1, SP, 1'b0, 1'b0, 1'b0, str[pi].ptr, 4'b0, 512'b0};
           str[pi].ptr <= str[pi].ptr + 1;
           if (str[pi].ptr[5:0] == 6'd63) str[pi].v <= 0;         // stop at the page boundary
         end else s1.v <= 0;
@@ -157,7 +161,11 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
       pipe[0].v <= 0;
       for (int i = 1; i < LAT; i++) pipe[i] <= pipe[i-1];
       if (s1.v && s1_go) begin
-        if (s1.we) begin
+        if (s1.fl) begin
+          flp <= 1;
+          if (hit && dir[set][way]) begin wl[wwn[2:0]] <= s1.line; wd[wwn[2:0]] <= dat[{set, way}]; wwn = wwn + 1; dir[set][way] <= 0; end
+          if (hit && s1.inv) val[set][way] <= 0;
+        end else if (s1.we) begin
           logic [2:0] w;
           w = hit ? way : vic;
           if (!hit && val[set][vic] && dir[set][vic]) begin
@@ -194,6 +202,7 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
           else begin iq_[iwn[4:0]] <= {ms[mr_id].id[1:0], mr_d}; iwn = iwn + 1; end
         end
       end
+      if (flp && ww == wr) begin flp <= 0; d_fdone <= 1; end
       if (dr_v && dr_rdy) dr <= dr + 1;
       if (ir_v) ir <= ir + 1;
       dw <= dwn; iw <= iwn; ww <= wwn;

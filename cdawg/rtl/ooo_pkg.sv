@@ -90,12 +90,12 @@ package ooo_pkg;
   // address translation
   typedef struct packed {
     logic v; logic [1:0] flt;              // flt: 1 the walk ended in a page fault, 2 in an access fault
-    logic [44:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nap, d, a, g, u, x, w, r;
+    logic [44:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nc, nap, d, a, g, u, x, w, r;
     logic [15:0] asid;
   } tlbe_t;
   // invalidate: everything, one page, one address space, or both
   typedef struct packed {logic v, va_v; logic [44:0] vpn; logic as_v; logic [15:0] asid;} tlbf_t;
-  typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode; logic [15:0] asid;} vctx_t;   // mode: Sv39, Sv48, Sv57
+  typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode; logic [15:0] asid; logic pbmte, adue;} vctx_t;   // mode: Sv39, Sv48, Sv57
   function automatic logic [44:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
     // spelled out: computing it with a subtraction puts a 45-bit carry chain in every TLB lookup
     return nap ? 45'hf : {9'b0, {9{lvl > 3'd3}}, {9{lvl > 3'd2}}, {9{lvl > 3'd1}}, {9{lvl > 3'd0}}};
@@ -128,8 +128,8 @@ package ooo_pkg;
 
   typedef enum logic [3:0] {M_MUL, M_MULH, M_MULHSU, M_MULHU, M_DIV, M_DIVU, M_REM, M_REMU,
                             M_CLMUL, M_CLMULH, M_CLMULR} mdop_t;
-  typedef enum logic [3:0] {S_CSRRW, S_CSRRS, S_CSRRC, S_MRET, S_SRET, S_WFI, S_FENCE, S_FENCEI,
-                            S_SFENCE, S_LR, S_SC, S_AMO,
+  typedef enum logic [4:0] {S_CSRRW, S_CSRRS, S_CSRRC, S_MRET, S_SRET, S_WFI, S_FENCE, S_FENCEI,
+                            S_SFENCE, S_LR, S_SC, S_AMO, S_CBO,
                             S_VEC, S_VLD, S_VST} sysop_t;     // vector instruction; its element loads and stores
 
   // instruction leaving the front end

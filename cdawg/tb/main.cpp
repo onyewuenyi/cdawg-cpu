@@ -81,6 +81,7 @@ int main(int argc, char** argv) {
         if (a >= 0x2000000 && a < 0x2010000) { u64 o = a - 0x2000000, full = o < 4 ? msip : (o & ~7ull) == 0x4000 ? mtimecmp : (o & ~7ull) == 0xbff8 ? mtime : 0; r = full >> 8 * (a & 7); }
         else if (a == 0x10000005) r = 0x60; else if (a == 0x10000001) r = ier; else if (a == 0x10000002) r = ier & 2 ? 2 : 1;
         else if (a >= 0xc000000 && a < 0x10000000) r = plic.read((u32)(a - 0xc000000));
+        else if (a >= RAM_BASE && a < RAM_BASE + RAM_SIZE) memcpy(&r, &ram[a - RAM_BASE], 8);      // page marked uncached
         t.io_rd = r; }
       t.io_ack = t.io_v; t.eval();
       // observe
@@ -89,7 +90,8 @@ int main(int argc, char** argv) {
         else q.push_back({cyc + lat, (int)t.m_id, t.m_line}); }
       if (t.mr_v && t.mr_rdy) q.pop_front();
       if (t.io_v && t.io_we) { u64 a = t.io_addr, d = t.io_wd;
-        if (a == 0x10000000) { putchar((int)(d & 255)); }
+        if (a >= RAM_BASE && a < RAM_BASE + RAM_SIZE) memcpy(&ram[a - RAM_BASE], &d, 1 << t.io_size);
+        else if (a == 0x10000000) { putchar((int)(d & 255)); }
         else if (a == 0x10000001) ier = (u32)d & 15; else if (a >= 0xc000000 && a < 0x10000000) plic.write((u32)(a - 0xc000000), (u32)d);
         else if (a == 0x10000007) win = (u32)d;          // UART scratch register: 1 starts the measured part, 2 ends it
         else if (a == 0x2000000) msip = (u32)d;

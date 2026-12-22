@@ -16,6 +16,7 @@ module csr import ooo_pkg::*; (
   input  logic        mret, sret,
   output logic [63:0] ret_pc,
   output logic        mret_ill, sret_ill, wfi_ill, sfence_ill,
+  output logic        cbi_ill, cbc_ill, cbz_ill,        // cbo.inval; cbo.clean and cbo.flush; cbo.zero
   input  logic [3:0]  ninstr,
   input  logic [4:0]  fp_fl,             // flags raised by the instructions committing now
   input  logic        fp_dirty,
@@ -62,7 +63,7 @@ module csr import ooo_pkg::*; (
   localparam logic [63:0] SMASK = 64'h8000_0003_000d_e762;
 
   logic [63:0] rv, nv, rmw;
-  logic        sfiom;
+  logic [7:0]  senvcfg;
   always_comb begin
     rv = '0; illegal = 0;
     unique case (addr) inside
@@ -80,7 +81,7 @@ module csr import ooo_pkg::*; (
       12'h104: rv = 64'(mie & mideleg);
       12'h105: rv = stvec;
       12'h106: rv = 64'(scounteren);
-      12'h10a: rv = 64'(sfiom);
+      12'h10a: rv = 64'(senvcfg);
       12'h140: rv = sscratch;
       12'h141: rv = sepc;
       12'h142: rv = scause;
@@ -131,8 +132,8 @@ module csr import ooo_pkg::*; (
   // translation context
   wire [1:0] dprv = mprv ? mpp : prv;
   wire [1:0] vm   = satp[61:60];
-  assign ictx = '{satp[63] && prv != 2'd3, prv, 1'b0, 1'b0, vm, satp[59:44]};
-  assign dctx = '{satp[63] && dprv != 2'd3, dprv, sum, mxr, vm, satp[59:44]};
+  assign ictx = '{satp[63] && prv != 2'd3, prv, 1'b0, 1'b0, vm, satp[59:44], menvcfg[62], menvcfg[61]};
+  assign dctx = '{satp[63] && dprv != 2'd3, dprv, sum, mxr, vm, satp[59:44], menvcfg[62], menvcfg[61]};
   assign satp_wr = acc && wen && !illegal && addr == 12'h180;
   assign satp_mch = satp_wr && nv[63:60] != satp[63:60];
   assign rdata = rv;
@@ -155,6 +156,9 @@ module csr import ooo_pkg::*; (
   assign mret_ill  = prv != 2'd3;
   assign sret_ill  = prv == 2'd0 || (prv == 2'd1 && tsr);
   assign wfi_ill   = prv == 2'd0 || (prv != 2'd3 && tw);
+  assign cbi_ill   = (prv != 2'd3 && menvcfg[5:4] == 0) || (prv == 2'd0 && senvcfg[5:4] == 0);
+  assign cbc_ill   = (prv != 2'd3 && !menvcfg[6]) || (prv == 2'd0 && !senvcfg[6]);
+  assign cbz_ill   = (prv != 2'd3 && !menvcfg[7]) || (prv == 2'd0 && !senvcfg[7]);
   assign sfence_ill = prv == 2'd0 || (prv == 2'd1 && tvm);
 
   always_ff @(posedge clk)
@@ -163,7 +167,7 @@ module csr import ooo_pkg::*; (
       mtvec <= 0; stvec <= 0; mepc <= 0; sepc <= 0; mcause <= 0; scause <= 0; mtval <= 0; stval <= 0; mscratch <= 0; sscratch <= 0;
       medeleg <= 0; mideleg <= 0; mie <= 0; mipsw <= 0; mcycle <= 0; minstret <= 0; menvcfg <= 0; stimecmp <= '1; iskip <= 0;
       mcounteren <= 0; scounteren <= 0; mcountinhibit <= 0;
-      pmpcfg <= '0; satp <= 0; sfiom <= 0;
+      pmpcfg <= '0; satp <= 0; senvcfg <= 0;
       for (int i = 0; i < 16; i++) pmpraw[i] <= 0;
       for (int i = 0; i < 32; i++) begin hpm[i] <= 0; hpe[i] <= 0; end
     end else begin
@@ -195,7 +199,7 @@ module csr import ooo_pkg::*; (
           12'h104: mie <= (mie & ~mideleg) | (nv[11:0] & mideleg);
           12'h105: stvec <= {nv[63:2], 1'b0, nv[0]};
           12'h106: scounteren <= nv[31:0];
-          12'h10a: sfiom <= nv[0];
+          12'h10a: begin senvcfg <= nv[7:0] & 8'hf1; if (nv[5:4] == 2'd2) senvcfg[5:4] <= senvcfg[5:4]; end
           12'h140: sscratch <= nv;
           12'h141: sepc <= {nv[63:1], 1'b0};
           12'h142: scause <= nv;
@@ -212,7 +216,7 @@ module csr import ooo_pkg::*; (
           12'h304: mie <= nv[11:0] & 12'haaa;
           12'h305: mtvec <= {nv[63:2], 1'b0, nv[0]};
           12'h306: mcounteren <= nv[31:0];
-          12'h30a: menvcfg <= nv & 64'h8000_0000_0000_0001;
+          12'h30a: begin menvcfg <= nv & 64'he000_0000_0000_00f1; if (nv[5:4] == 2'd2) menvcfg[5:4] <= menvcfg[5:4]; end
           12'h320: mcountinhibit <= nv[31:0] & ~32'h2;
           [12'h323:12'h33f]: hpe[addr[4:0]] <= nv;
           12'h340: mscratch <= nv;

@@ -184,7 +184,8 @@ struct Iss {
         bool uwop = W && (((!im) && (k == 0x10 || k == 4)) || (im && f3 == 1 && (k & ~1u) == 4));
         if (W && !uwop) r = sx(r, 32);
         break; }
-      case 0x0f: w = false; break;
+      case 0x0f: if (f3 == 2 && i >> 20 == 4) for (int k = 0; k < 64; k += 8) vwr((a & ~63ull) + k, 0, 8);        // cbo.zero
+                 w = false; break;
       case 0x2f: { int n = 1 << (f3 & 3); u32 f5 = i >> 27; a = tr(a, dprv); u64 old = sx(rd(a, n), 8 * n), q = sx(c, 8 * n);
         if (f5 == 2) { r = old; resv = true; raddr = a >> 3; }
         else if (f5 == 3) { bool ok = resv && raddr == a >> 3; if (ok) wr(a, c, n); r = !ok; resv = false; }
@@ -199,7 +200,8 @@ struct Iss {
           u32 n = i >> 20, src = b(i, 19, 15); u64 v = f3 & 4 ? src : a, cur = n == 1 ? fflags : n == 2 ? (u64)frm : (u64)frm << 5 | fflags;
           u64 nv = (f3 & 3) == 1 ? v : (f3 & 3) == 2 ? cur | v : cur & ~v; r = cur;
           if (n == 1) fflags = nv & 31; else if (n == 2) frm = nv & 7; else { fflags = nv & 31; frm = nv >> 5 & 7; }
-        } else if (f3) { r = hv; o.ext = true; } else w = false; break;
+        } else if (f3 == 4) r = 0;                                      // may-be operations
+        else if (f3) { r = hv; o.ext = true; } else w = false; break;
       default: w = false;
     }
     if (w && d) { x[d] = r; o.rd = d; o.val = r; }
