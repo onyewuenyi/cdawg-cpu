@@ -31,7 +31,7 @@ package ooo_pkg;
   localparam int VPL    = 6;           // log2 physical vector registers
   localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
   localparam int NDTLB  = 32;          // first-level data TLB
-  localparam int MSL    = 3;           // log2 L1D misses outstanding
+  localparam int MSL    = 4;           // log2 L1D misses outstanding
 `else
   localparam int DW     = 6;
   localparam int CW     = 8;
@@ -49,7 +49,7 @@ package ooo_pkg;
   localparam int VPL    = 7;
   localparam int TAGEI  = 10;
   localparam int NDTLB  = 64;
-  localparam int MSL    = 4;
+  localparam int MSL    = 5;
 `endif
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
   localparam int NMVL   = 5;           // log2 eliminated moves in flight

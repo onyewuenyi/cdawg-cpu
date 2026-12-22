@@ -15,8 +15,8 @@ int main(void) {
   t0 = cyc(); for (int i = 0; i < N; i++) a[i] = b[i] + 3 * c[i];
 #elif K == 1                              // 256-byte stride: stride prefetcher
   t0 = cyc(); for (int j = 0; j < 4; j++) for (int i = j; i < N; i += 32) sum += b[i];
-#elif K == 2                              // independent random loads: parallel misses
-  t0 = cyc(); for (int i = 0; i < 16384; i++) sum += b[rnd(&s) & (N - 1)];
+#elif K == 2                              // independent random loads: parallel misses (the index must not come from a chain)
+  t0 = cyc(); for (u64 i = 0; i < 16384; i++) sum += b[i * 0x9e3779b97f4a7c15ul >> 47];
 #else                                     // dependent random loads: nothing can help, sets the baseline
   for (int i = 0; i < 16384; i++) a[i * 8] = i;
   for (int i = 16383; i > 0; i--) { u64 j = rnd(&s) % i, t = a[i * 8]; a[i * 8] = a[j * 8]; a[j * 8] = t; }

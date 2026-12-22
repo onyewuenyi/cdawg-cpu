@@ -118,7 +118,7 @@ module lsu import ooo_pkg::*; (
 );
   localparam int W = 8;
   localparam logic [63:0] RAMBASE = 64'h8000_0000;
-  typedef enum logic [3:0] {L_ISSQ, L_INF, L_RDY, L_SQW, L_ADW, L_MSW, L_HEAD, L_DONE, L_TLBW} lst_t;
+  typedef enum logic [3:0] {L_ISSQ, L_INF, L_RDY, L_SQW, L_ADW, L_MSW, L_HEAD, L_DONE, L_TLBW, L_FULL} lst_t;  // L_FULL: every miss register is taken
 
   // ---------------------------------------------------------------- queues
   logic         lq_v [NLQ];
@@ -570,6 +570,8 @@ module lsu import ooo_pkg::*; (
   assign f_rdy   = (!vic_d || !wq_full) && !cl_run;
   assign fill_go = f_v && f_rdy;
 
+  logic           ms_any;                    // a miss register is free
+  always_comb begin ms_any = 0; for (int m = 0; m < NMSHR; m++) if (!ms_v[m]) ms_any = 1; end
   logic [MSL-1:0] sendi;
   logic           sendv;
   always_comb begin
@@ -606,6 +608,7 @@ module lsu import ooo_pkg::*; (
                                 : sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || sq_av[lq_wsq[i][SQL-1:0]]) lq_st[i] <= L_RDY;
           L_MSW: if (!ms_v[lq_ms[i]] || ms_line[lq_ms[i]] != lq_addr[i][63:6]) lq_st[i] <= L_RDY;
           L_TLBW: if (!walk_busy) lq_st[i] <= L_RDY;
+          L_FULL: if (ms_any) lq_st[i] <= L_RDY;
           default: ;
         endcase
         if (kill.valid && younger(lq_rob[i], kill.rob)) lq_v[i] <= 0;
@@ -736,7 +739,7 @@ module lsu import ooo_pkg::*; (
       begin
         logic         mv [NMSHR];
         logic [57:0]  ml [NMSHR];
-        logic [4:0]   nfree;
+        logic [5:0]   nfree;
         for (int m = 0; m < NMSHR; m++) begin mv[m] = ms_v[m]; ml[m] = ms_line[m]; end
         for (int r = 0; r < NLD + 5; r++) begin
           logic want, got; logic [57:0] ln; logic [MSL-1:0] id; look_t pl;
@@ -749,7 +752,7 @@ module lsu import ooo_pkg::*; (
           else if (r == NLD + 3) begin want = pw_v && !pw_l.hit; ln = pw_pa[63:6]; end
           else begin
             nfree = 0;
-            for (int m = 0; m < NMSHR; m++) nfree += 5'(!mv[m]);
+            for (int m = 0; m < NMSHR; m++) nfree += 6'(!mv[m]);
             want = pfw != pfr && nfree > 4 && !pl.hit && !(ns_v && ns_op == S_CBO); ln = pfl;
           end
           if (want) begin
@@ -761,8 +764,8 @@ module lsu import ooo_pkg::*; (
             end
             if (r < NLD) begin
               lq_ms[m1[r].lq[LQL-1:0]] <= id;
-              // no register free, or the line is arriving right now: look again
-              if (!got || (fill_go && f_id == id)) lq_st[m1[r].lq[LQL-1:0]] <= L_RDY;
+              if (!got) lq_st[m1[r].lq[LQL-1:0]] <= L_FULL;
+              else if (fill_go && f_id == id) lq_st[m1[r].lq[LQL-1:0]] <= L_RDY;    // the line is arriving right now: look again
             end
           end
         end

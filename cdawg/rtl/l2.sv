@@ -6,12 +6,12 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   input  logic          d_v, d_we,
   input  logic [57:0]   d_line,
   input  logic [511:0]  d_wd,
-  input  logic [3:0]    d_id,
+  input  logic [4:0]    d_id,
   input  logic          d_fl, d_inv,          // write the line to memory if dirty; also drop it
   output logic          d_fdone,              // it has reached memory
   output logic          d_rdy,
   output logic          dr_v,
-  output logic [3:0]    dr_id,
+  output logic [4:0]    dr_id,
   output logic [511:0]  dr_d,
   input  logic          dr_rdy,
   // L1I
@@ -40,9 +40,9 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   logic [W-1:0]   val [1 << S], dir [1 << S], ref_ [1 << S];
   logic [511:0]   dat [W << S];
 
-  typedef struct packed {logic v; src_t src; logic we, fl, inv; logic [57:0] line; logic [3:0] id; logic [511:0] d;} req_t;
+  typedef struct packed {logic v; src_t src; logic we, fl, inv; logic [57:0] line; logic [4:0] id; logic [511:0] d;} req_t;
   req_t s1;
-  typedef struct packed {logic v, sent, want; src_t src; logic [3:0] id; logic [57:0] line;} ms_t;
+  typedef struct packed {logic v, sent, want; src_t src; logic [4:0] id; logic [57:0] line;} ms_t;
   ms_t ms [NM];
 
   // stream prefetcher
@@ -105,9 +105,9 @@ module l2 import ooo_pkg::*; #(parameter int LAT = 10, NM = 32) (
   assign i_rdy = s1_go && !d_v;
 
   // ---- responses: a fixed-latency pipe for hits, then one queue per L1
-  typedef struct packed {logic v; src_t src; logic [3:0] id; logic [511:0] d;} rs_t;
+  typedef struct packed {logic v; src_t src; logic [4:0] id; logic [511:0] d;} rs_t;
   rs_t          pipe [LAT];
-  logic [515:0] dq [32];
+  logic [516:0] dq [32];
   logic [513:0] iq_ [32];
   logic [5:0]   dw, dr, iw, ir;
   assign dr_v = dw != dr;

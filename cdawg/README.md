@@ -28,7 +28,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 | Vector, uncommon | strided, indexed, segment and fault-only-first memory; divide and square root; 16-bit, widening, narrowing and reducing floating point; fixed point: one at a time at the head of the reorder buffer, one element per cycle |
 | Memory | speculative loads with violation detection, store forwarding; a load that has collided waits for that store only, and stops waiting when it proves needless |
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
-| L1D | 32 KiB 8-way, 16 outstanding misses, PC-indexed stride prefetcher |
+| L1D | 32 KiB 8-way, 32 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
 
 ## Use

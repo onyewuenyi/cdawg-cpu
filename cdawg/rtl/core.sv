@@ -20,11 +20,11 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic               d_v, d_we,
   output logic [57:0]        d_line,
   output logic [511:0]       d_wd,
-  output logic [3:0]         d_id,
+  output logic [4:0]         d_id,
   output logic               d_fl, d_inv,
   input  logic               d_fdone,
   input  logic               d_rdy, dr_v,
-  input  logic [3:0]         dr_id,
+  input  logic [4:0]         dr_id,
   input  logic [511:0]       dr_d,
   output logic               dr_rdy,
   // uncached

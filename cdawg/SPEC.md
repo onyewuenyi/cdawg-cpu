@@ -95,6 +95,26 @@ Tried and left out, because the gain was under 1% almost everywhere: 48-entry me
 schedulers (0.5%), 128 checkpoints (0.9%), a 128-entry fetch queue (none), a 512-entry ROB (matrix multiply 12%, otherwise none).
 Sort's mispredictions come from comparing random data; none of the predictor changes tried reduced them much.
 
+Memory (`bench/run_mem.sh`, latency 100): 32 outstanding L1D misses instead of 16, and loads that sleep instead of retrying when all
+are taken. 256-byte stride 109,152 to 56,492 cycles, independent random loads 115,387 to 55,734. The older random-load figures
+(102,584 to 113,453) measured the benchmark's own random-number chain, not memory; the benchmark now takes its index from the loop
+counter. The small core goes from 8 to 16 misses: stride 225,294 to 128,348, random 220,943 to 175,571.
+
+Estimated before building, with a timing model run over 300,000 committed instructions (fewer cycles; the model is rough, so only
+the large differences mean anything):
+
+| | CoreMark | Sort | Tree | Interpreter | Sieve | String scan |
+|---|---|---|---|---|---|---|
+| 8-wide | 1.9% | 2.1% | 0.0% | 0.8% | 7.3% | 0.7% |
+| Two taken branches per cycle | 2.2% | 4.6% | 0.8% | 19.9% | 8.3% | 2.5% |
+| Micro-op cache (one cycle less refill) | 1.3% | 5.3% | 0.8% | 0.6% | 2.3% | 4.4% |
+| Value prediction, last value or stride | 0.0% | 0.5% | 0.3% | 0.0% | 0.7% | 0.1% |
+
+- Two taken branches per cycle is the one worth building next.
+- Memory renaming would save 29% on CoreMark with perfect guesses, and nothing with a predictor that expects the same store distance
+  as before: the loads that matter walk a list that was just reversed, so the distance changes every time.
+- 8-wide, the micro-op cache and value prediction are not justified by these programs. SMT was not modelled; core tiers are preferred.
+
 Vector pipes, cycles for the loops in `bench/vec.c` (big core; `bench/run_vec.sh`):
 
 | Loop | Scalar | Vector, one element at a time | Vector pipes |
@@ -139,10 +159,11 @@ Area, energy and clock speed have not been measured for either.
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. More fusion (pairs with the same destination, compare-branch), larger predictor, 8-wide. (Move elimination and load-address fusion are done.)
+2. Two taken branches per cycle, then more fusion (pairs with the same destination, compare-branch). (Move elimination and load-address
+   fusion are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: a second floating-point pipe, 16-bit and reducing floating point, strided and indexed memory at speed. (Two 128-bit out-of-order
    pipes for the common instructions are done; the rest are correct but serial.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
 5. Cache hierarchy, then coherence for 4 cores.
-6. Micro-op cache, stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
+6. Stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
 7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point.

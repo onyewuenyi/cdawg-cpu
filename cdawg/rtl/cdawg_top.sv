@@ -47,7 +47,7 @@ module cdawg_top import ooo_pkg::*; (
   logic i_v, i_rdy, ir_v, d_v, d_we, d_rdy, dr_v, dr_rdy;
   logic [57:0] i_line, d_line;
   logic [1:0] i_id, ir_id;
-  logic [3:0] d_id, dr_id;
+  logic [4:0] d_id, dr_id;
   logic [511:0] ir_d, d_wd, dr_d;
   core core(.*, .ev(ev[15:0]));
   l2 l2(.*, .ev_miss(ev[16]), .ev_pf(ev[17]));
