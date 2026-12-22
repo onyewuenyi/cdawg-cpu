@@ -6,10 +6,11 @@ unchanged except for an optional TAGE predictor (`BPRED_TYPE = BP_TAGE`, configu
 CoreMark takes 154,439 cycles, against 482,759 on Wally's rv64gc running the same program. The table describes the default (big)
 core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
 
-**ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm (counters read zero), Zifencei, Sstc,
+**ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm, Zifencei, Sstc,
 Zabha, Zawrs, Zimop, Zcmop, Zicbom, Zicboz, Zicbop,
 V (128-bit registers, 64-bit elements), Zvfh, Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/b, Zvksed, Zvksh,
-M/S/U modes, the hypervisor extension (H, with the Sh\* pieces RVA23 asks for), Sv39/Sv48/Sv57 and their x4 forms, Svade, Svadu, Svpbmt, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
+M/S/U modes, the hypervisor extension (H, with the Sh\* pieces RVA23 asks for), Sv39/Sv48/Sv57 and their x4 forms, Svade, Svadu, Svpbmt, Svinval, Svnapot, Svvptc, 16 PMP entries,
+Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Sscofpmf. Misaligned loads and stores are handled in hardware.
 
 ## Pipeline
 
@@ -55,6 +56,19 @@ computes scalar floating-point results and flags with Berkeley SoftFloat and wal
 not modelled there; the architecture tests cover them. Vector results are not modelled either: the architecture tests check them, and
 `run_vrandom.sh` compares whole random programs with Sail. CSR reads and device loads are
 taken from the RTL, so those are covered only by the architecture tests.
+
+## Performance counters
+
+Each of `mhpmcounter3` to `mhpmcounter31` can count one of these; write its number to the matching `mhpmevent`. Bits 58 to 63 of that
+register filter by mode and hold the overflow flag, as Sscofpmf defines.
+
+| Number | Event | Number | Event |
+|---|---|---|---|
+| 0x101 | fences | 0x106 | branches committed |
+| 0x102 | instruction cache misses | 0x107 | loads committed |
+| 0x103 | data cache misses | 0x108 | stores committed |
+| 0x104 | branch mispredictions | 0x109 | instruction TLB misses that filled |
+| 0x105 | loads replayed for ordering | 0x10a | data TLB misses that filled |
 
 ## Known limits
 

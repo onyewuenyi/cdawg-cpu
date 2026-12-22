@@ -139,7 +139,7 @@
       // does not exist.
       "delegatable_bits": {
         "len": "xlen",
-        "value": "0x0000_0000_0000_0222"
+        "value": "0x0000_0000_0000_2222"
       },
       // A bit set to 1 in this value specifies that the corresponding
       // bit of `mideleg` is read-only one, i.e. the corresponding
@@ -583,7 +583,7 @@
     // the selector values should be unique.  These selector values
     // are always specified as 64-bit, but their values must fit the
     // width restrictions mentioned above.
-    "event_selectors": []
+    "event_selectors": [{"event": "EV_FENCE", "selector": {"len": 64, "value": "0x101"}}]
   },
   "extensions": {
     "M": {
@@ -967,7 +967,7 @@
       "supported": true
     },
     "Sscofpmf": {
-      "supported": false
+      "supported": true
     },
     "Sscounterenw": {
       "supported": true
@@ -996,17 +996,17 @@
       "supported": true
     },
     "Ssnpm": {
-      "supported": false,
+      "supported": true,
       "supported_pmlen_7": true,
       "supported_pmlen_16": true
     },
     "Smnpm": {
-      "supported": false,
+      "supported": true,
       "supported_pmlen_7": true,
       "supported_pmlen_16": true
     },
     "Smmpm": {
-      "supported": false,
+      "supported": true,
       "supported_pmlen_7": true,
       "supported_pmlen_16": true
     },
@@ -1032,10 +1032,10 @@
     },
     "Stateen": {
       "Smstateen": {
-        "supported": false
+        "supported": true
       },
       "Ssstateen": {
-        "supported": false
+        "supported": true
       },
       // Each stateen bit is one of CSRBit_Writable,
       // CSRBit_ReadOnlyZero or CSRBit_ReadOnlyOne.
@@ -1045,7 +1045,7 @@
       // extension is disabled at run time.
       "mstateen0": {
         "SE0": "CSRBit_Writable",
-        "ENVCFG": "CSRBit_ReadOnlyZero",
+        "ENVCFG": "CSRBit_Writable",
         "CSRIND": "CSRBit_ReadOnlyZero",
         "CONTEXT": "CSRBit_ReadOnlyZero",
         "P1P13": "CSRBit_ReadOnlyZero",
@@ -1066,7 +1066,7 @@
       },
       // hstateen0.SE0 is always writable.
       "hstateen0": {
-        "ENVCFG": "CSRBit_ReadOnlyZero",
+        "ENVCFG": "CSRBit_Writable",
         "CSRIND": "CSRBit_ReadOnlyZero",
         "CONTEXT": "CSRBit_ReadOnlyZero",
         "FCSR": "CSRBit_ReadOnlyZero",

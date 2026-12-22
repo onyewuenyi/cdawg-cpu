@@ -20,6 +20,7 @@ module csr import ooo_pkg::*; (
   output logic        mret_ill, sret_ill, wfi_ill, sfence_ill, sinval_ill, hfence_ill, gfence_ill, hlv_ill,
   output logic        sret_vir, wfi_vir, sfence_vir, sinval_vir, cbi_vir, cbc_vir, cbz_vir,
   output logic        cbi_ill, cbc_ill, cbz_ill,        // cbo.inval; cbo.clean and cbo.flush; cbo.zero
+  input  logic [NHEV-1:0][3:0] hev,      // events this cycle, for the performance counters
   input  logic [3:0]  ninstr,
   input  logic [4:0]  fp_fl,             // flags raised by the instructions committing now
   input  logic        fp_dirty,
@@ -63,6 +64,12 @@ module csr import ooo_pkg::*; (
   logic [63:0] hedeleg, htimedelta, henvraw, htval, htinst, mtval2, mtinst;
   logic [13:0] hideleg, hvip;
   logic [31:0] hcounteren;
+  // pointer masking for M, for U loads with hlv, and (with bits 33:32 of each envcfg) for the rest
+  logic [1:0]  mpmm, hupmm, spmm;
+  // state enables: bit 63 of all four, and bit 62 (envcfg) of the first.  No others exist, so the sstateen registers are zero.
+  logic [3:0]  mse, hse;
+  logic        msenv, hsenv;
+  wire         ofi = mipsw[13];             // a counter overflowed
   // Sstc: with menvcfg.STCE set, the S timer interrupt comes from stimecmp instead of software
   logic [63:0] stimecmp;
   logic        iskip;
@@ -70,8 +77,8 @@ module csr import ooo_pkg::*; (
   wire  [63:0] henvcfg = henvraw & {menvcfg[63:61], 61'h1fff_ffff_ffff_ffff};
   wire         vtip = hvip[6] || (henvcfg[63] && mtime + htimedelta >= vstimecmp);
   // 11 MEI, 10 VSEI, 9 SEI, 7 MTI, 6 VSTI, 5 STI, 3 MSI, 2 VSSI, 1 SSI
-  wire  [13:0] mip = {2'b0, meip, hvip[10], mipsw[9] | seip, 1'b0, mtip, vtip, stce ? mtime >= stimecmp : mipsw[5], 1'b0, msip, mipsw[2:1], 1'b0};
-  localparam logic [13:0] SINT = 14'h222, VINT = 14'h444;
+  wire  [13:0] mip = {ofi, 1'b0, meip, hvip[10], mipsw[9] | seip, 1'b0, mtip, vtip, stce ? mtime >= stimecmp : mipsw[5], 1'b0, msip, mipsw[2:1], 1'b0};
+  localparam logic [13:0] SINT = 14'h2222, VINT = 14'h444;
   localparam logic [63:0] MISA = 64'h8000_0000_0034_11af;      // RV64 ABCDFHIMSUV
   wire  [13:0] hidel = hideleg & mideleg;
 
@@ -80,7 +87,7 @@ module csr import ooo_pkg::*; (
   wire [63:0] mstatus = {fsm == 2'd3 || vsm == 2'd3, 23'b0, mpv, gva, 2'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 2'b0, fsm, mpp, vsm, spp, mpie, 1'b0, spie, 1'b0,
                          mie_, 1'b0, sie_, 1'b0};
   wire [63:0] vsstatus = {v_fs == 2'd3 || v_vs == 2'd3, 29'b0, 2'b10, 12'b0, v_mxr, v_sum, 3'b0, v_fs, 2'b0, v_vs, v_spp, 2'b0, v_spie, 3'b0, v_sie, 1'b0};
-  wire [63:0] hstatus = {30'b0, 2'b10, 9'b0, vtsr, vtw, vtvm, 10'b0, hu, spvp, spv, hgva, 6'b0};
+  wire [63:0] hstatus = {14'b0, hupmm, 14'b0, 2'b10, 9'b0, vtsr, vtw, vtvm, 10'b0, hu, spvp, spv, hgva, 6'b0};
   localparam logic [63:0] SMASK = 64'h8000_0003_000d_e762;
 
   logic [63:0] rv, nv, rmw;
@@ -106,7 +113,8 @@ module csr import ooo_pkg::*; (
       12'h104: rv = 64'(mie & mideleg & SINT);
       12'h105: rv = stvec;
       12'h106: rv = 64'(scounteren);
-      12'h10a: rv = 64'(senvcfg);
+      12'h10a: begin rv = 64'({spmm, 24'b0, senvcfg}); noh = prv != 2'd3 && !msenv; no = virt && !hsenv; end
+      [12'h10c:12'h10f]: begin noh = prv != 2'd3 && !mse[addr[1:0]]; no = virt && !hse[addr[1:0]]; end
       12'h140: rv = sscratch;
       12'h141: rv = sepc;
       12'h142: rv = scause;
@@ -132,6 +140,7 @@ module csr import ooo_pkg::*; (
       12'h305: rv = mtvec;
       12'h306: rv = 64'(mcounteren);
       12'h30a: rv = menvcfg;
+      [12'h30c:12'h30f]: rv = {mse[addr[1:0]], msenv && addr[1:0] == 0, 62'b0};
       12'h320: rv = 64'(mcountinhibit);
       [12'h323:12'h33f]: rv = hpe[addr[4:0]];
       12'h340: rv = mscratch;
@@ -151,7 +160,14 @@ module csr import ooo_pkg::*; (
       12'h605: rv = htimedelta;
       12'h606: rv = 64'(hcounteren);
       12'h607, 12'he12: rv = '0;                                       // no guest external interrupts
-      12'h60a: rv = henvcfg;
+      12'h60a: begin rv = henvcfg; noh = prv != 2'd3 && !msenv; end
+      [12'h60c:12'h60f]: begin rv = {hse[addr[1:0]] && mse[addr[1:0]], hsenv && msenv && addr[1:0] == 0, 62'b0}; noh = prv != 2'd3 && !mse[addr[1:0]]; end
+      12'h747: rv = {30'b0, mpmm, 32'b0};
+      12'hda0: begin
+        for (int i = 3; i < 32; i++) rv[i] = hpe[i][63];
+        if (prv != 2'd3) rv[31:0] &= mcounteren;
+        if (virt) rv[31:0] &= hcounteren;
+      end
       12'h643: rv = htval;
       12'h644: rv = 64'(mip & VINT);
       12'h645: rv = 64'({hvip[10], 3'b0, hvip[6], 3'b0, mipsw[2], 2'b0});
@@ -190,13 +206,14 @@ module csr import ooo_pkg::*; (
     c.mode = v ? vsatp[61:60] : satp[61:60]; c.asid = v ? vsatp[59:44] : satp[59:44]; c.root = v ? vsatp[43:0] : satp[43:0];
     c.gmode = hgatp[61:60]; c.vmid = v ? hgatp[57:44] : '0; c.groot = hgatp[43:0];
     c.gpbmte = menvcfg[62]; c.gadue = menvcfg[61];
+    c.pmm = p == 2'd3 ? mpmm : c.mxr ? 2'd0 : p == 2'd0 ? spmm : v ? henvcfg[33:32] : menvcfg[33:32];
     c.pbmte = v ? henvcfg[62] : menvcfg[62]; c.adue = v ? henvcfg[61] : menvcfg[61];
     return c;
   endfunction
   wire [1:0] dprv = mprv ? mpp : prv;
   assign ictx = mkctx(virt, prv);
   assign dctx = mkctx(mprv ? mpv && mpp != 2'd3 : virt, dprv);
-  assign hctx = mkctx(1'b1, {1'b0, spvp});
+  always_comb begin hctx = mkctx(1'b1, {1'b0, spvp}); if (prv == 2'd0 && !spvp && !hctx.mxr) hctx.pmm = hupmm; end
   assign satp_wr = acc && wen && !illegal && ra inside {12'h180, 12'h280, 12'h680};
   assign satp_mch = satp_wr && nv[63:60] != rv[63:60];
   assign rdata = rv;
@@ -210,7 +227,7 @@ module csr import ooo_pkg::*; (
   wire [13:0] pv = pend &  hidel & {14{virt && (prv == 2'd0 || v_sie)}};
   wire [13:0] pp = |pm ? pm : |ps ? ps : (pv & VINT) >> 1;
   assign irq = |pp;
-  assign irq_cause = pp[11] ? 4'd11 : pp[3] ? 4'd3 : pp[7] ? 4'd7 : pp[9] ? 4'd9 : pp[1] ? 4'd1 : pp[5] ? 4'd5 : pp[10] ? 4'd10 : pp[2] ? 4'd2 : 4'd6;
+  assign irq_cause = pp[11] ? 4'd11 : pp[3] ? 4'd3 : pp[7] ? 4'd7 : pp[9] ? 4'd9 : pp[1] ? 4'd1 : pp[5] ? 4'd5 : pp[10] ? 4'd10 : pp[2] ? 4'd2 : pp[6] ? 4'd6 : 4'd13;
 
   wire [4:0] cause = (!trap_int && trap_cause == 5'd8) ? (virt && prv[0] ? 5'd10 : 5'd8 + 5'(prv)) : trap_cause;
   wire       to_s  = trap_int ? !(|pm) : prv != 2'd3 && medeleg[cause];                          // to HS or VS
@@ -237,6 +254,15 @@ module csr import ooo_pkg::*; (
   assign gfence_ill = hfence_ill || (prv == 2'd1 && tvm);
   assign hlv_ill    = virt || (prv == 2'd0 && !hu);
 
+  // performance counters: selector 0x101 + n counts event n; bits 62:58 of the event register switch off M, S, U, VS and VU
+  logic [3:0] hinc [32];
+  wire  [5:0] hoff = prv == 2'd3 ? 6'd62 : 6'd61 - {4'b0, virt, ~prv[0]};
+  always_comb for (int i = 0; i < 32; i++) begin
+    hinc[i] = '0;
+    for (int e = 0; e < NHEV; e++) if (hpe[i][55:0] == 56'(257 + e)) hinc[i] = hev[e];
+    if (mcountinhibit[i] || hpe[i][hoff]) hinc[i] = '0;
+  end
+
   always_ff @(posedge clk)
     if (rst) begin
       prv <= 2'd3; {mie_, mpie, sie_, spie, spp, mprv, sum, mxr, tvm, tw, tsr} <= '0; mpp <= 0; fsm <= 0; vsm <= 0; fflags <= 0; frm <= 0;
@@ -245,6 +271,7 @@ module csr import ooo_pkg::*; (
       mcounteren <= 0; scounteren <= 0; mcountinhibit <= 0;
       pmpcfg <= '0; satp <= 0; senvcfg <= 0;
       {virt, mpv, gva, v_sie, v_spie, v_spp, v_sum, v_mxr, v_fs, v_vs, vtsr, vtw, vtvm, hu, spvp, spv, hgva} <= '0;
+      mpmm <= 0; hupmm <= 0; spmm <= 0; mse <= 0; hse <= 0; msenv <= 0; hsenv <= 0;
       vstvec <= 0; vsepc <= 0; vscause <= 0; vstval <= 0; vsscratch <= 0; vstimecmp <= 0; vsatp <= 0; hgatp <= 0;
       hedeleg <= 0; htimedelta <= 0; henvraw <= 0; htval <= 0; htinst <= 0; mtval2 <= 0; mtinst <= 0; hideleg <= 0; hvip <= 0; hcounteren <= 0;
       for (int i = 0; i < 16; i++) pmpraw[i] <= 0;
@@ -252,6 +279,13 @@ module csr import ooo_pkg::*; (
     end else begin
       if (!mcountinhibit[0]) mcycle <= mcycle + 1;
       if (!mcountinhibit[2]) minstret <= minstret + 64'(ninstr) - 64'(ninstr != 0 && iskip);
+      for (int i = 3; i < 32; i++) begin
+        logic [64:0] n;
+        n = {1'b0, hpm[i]} + 65'(hinc[i]);
+        hpm[i] <= n[63:0];
+        // only the first overflow raises the interrupt; software clears the flag to arm it again
+        if (n[64] && !hpe[i][63]) begin hpe[i][63] <= 1; mipsw[13] <= 1; end
+      end
       // an instruction that writes minstret is not counted by it
       if (acc && wen && !illegal && addr == 12'hb02) iskip <= 1; else if (ninstr != 0) iskip <= 0;
       fflags <= fflags | fp_fl;
@@ -286,12 +320,12 @@ module csr import ooo_pkg::*; (
           12'h104: mie <= (mie & ~(mideleg & SINT)) | (nv[13:0] & mideleg & SINT);
           12'h105: stvec <= {nv[63:2], 1'b0, nv[0]};
           12'h106: scounteren <= nv[31:0];
-          12'h10a: begin senvcfg <= nv[7:0] & 8'hf1; if (nv[5:4] == 2'd2) senvcfg[5:4] <= senvcfg[5:4]; end
+          12'h10a: begin senvcfg <= nv[7:0] & 8'hf1; if (nv[5:4] == 2'd2) senvcfg[5:4] <= senvcfg[5:4]; if (nv[33:32] != 2'd1) spmm <= nv[33:32]; end
           12'h140: sscratch <= nv;
           12'h141: sepc <= {nv[63:1], 1'b0};
           12'h142: scause <= nv;
           12'h143: stval <= nv;
-          12'h144: mipsw[1] <= mideleg[1] ? nv[1] : mipsw[1];
+          12'h144: begin if (mideleg[1]) mipsw[1] <= nv[1]; if (mideleg[13]) mipsw[13] <= nv[13]; end
           12'h14d: stimecmp <= nv;
           12'h300: begin
             fsm <= nv[14:13]; vsm <= nv[10:9]; {mpv, gva} <= nv[39:38];
@@ -300,12 +334,13 @@ module csr import ooo_pkg::*; (
           end
           12'h302: medeleg <= nv & 64'hf0_b7fe;
           12'h303: mideleg <= (nv[13:0] & SINT) | VINT;
-          12'h304: mie <= nv[13:0] & 14'heee;
+          12'h304: mie <= nv[13:0] & 14'h2eee;
           12'h305: mtvec <= {nv[63:2], 1'b0, nv[0]};
           12'h306: mcounteren <= nv[31:0];
-          12'h30a: begin menvcfg <= nv & 64'he000_0000_0000_00f1; if (nv[5:4] == 2'd2) menvcfg[5:4] <= menvcfg[5:4]; end
+          12'h30a: begin menvcfg <= nv & 64'he000_0003_0000_00f1; if (nv[5:4] == 2'd2) menvcfg[5:4] <= menvcfg[5:4]; if (nv[33:32] == 2'd1) menvcfg[33:32] <= menvcfg[33:32]; end
+          [12'h30c:12'h30f]: begin mse[addr[1:0]] <= nv[63]; if (addr[1:0] == 0) msenv <= nv[62]; end
           12'h320: mcountinhibit <= nv[31:0] & ~32'h2;
-          [12'h323:12'h33f]: hpe[addr[4:0]] <= nv;
+          [12'h323:12'h33f]: hpe[addr[4:0]] <= nv & 64'hfcff_ffff_ffff_ffff;
           12'h340: mscratch <= nv;
           12'h341: mepc <= {nv[63:1], 1'b0};
           12'h342: mcause <= nv;
@@ -324,13 +359,15 @@ module csr import ooo_pkg::*; (
           12'h244: if (hidel[2]) mipsw[2] <= nv[1];
           12'h24d: vstimecmp <= nv;
           12'h280: if (nv[63:60] inside {4'd0, 4'd8, 4'd9, 4'd10}) vsatp <= nv;
-          12'h600: begin {vtsr, vtw, vtvm} <= nv[22:20]; {hu, spvp, spv, hgva} <= nv[9:6]; end
+          12'h600: begin {vtsr, vtw, vtvm} <= nv[22:20]; {hu, spvp, spv, hgva} <= nv[9:6]; if (nv[49:48] != 2'd1) hupmm <= nv[49:48]; end
           12'h602: hedeleg <= nv & 64'hb1ff;
           12'h603: hideleg <= nv[13:0] & VINT;
           12'h604: mie <= (mie & ~VINT) | (nv[13:0] & VINT);
           12'h605: htimedelta <= nv;
           12'h606: hcounteren <= nv[31:0];
-          12'h60a: begin henvraw <= nv & {menvcfg[63:61], 61'hf1}; if (nv[5:4] == 2'd2) henvraw[5:4] <= henvraw[5:4]; end
+          12'h60a: begin henvraw <= nv & {menvcfg[63:61], 61'h3_0000_00f1}; if (nv[5:4] == 2'd2) henvraw[5:4] <= henvraw[5:4]; if (nv[33:32] == 2'd1) henvraw[33:32] <= henvraw[33:32]; end
+          [12'h60c:12'h60f]: begin hse[addr[1:0]] <= nv[63] && mse[addr[1:0]]; if (addr[1:0] == 0) hsenv <= nv[62] && msenv; end
+          12'h747: if (nv[33:32] != 2'd1) mpmm <= nv[33:32];
           12'h643: htval <= nv;
           12'h644: mipsw[2] <= nv[2];
           12'h645: begin hvip <= nv[13:0] & 14'h440; mipsw[2] <= nv[2]; end

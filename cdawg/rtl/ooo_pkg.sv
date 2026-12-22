@@ -11,6 +11,7 @@ package ooo_pkg;
   localparam int NVX    = 2;           // vector pipes: both do simple integer work; 0 has floating point; 1 multiplies, permutes, reduces
   localparam int NSRC   = 5;           // most sources of one operation
   localparam int NFP    = 2;           // floating-point pipes
+  localparam int NHEV   = 10;          // events the performance counters can count
   localparam int IBL    = 6;           // log2 instruction buffer entries
   // Two sizes of the same core.  The pipes are the same; the width and everything that holds instructions differ.
 `ifdef CDAWG_SMALL
@@ -101,7 +102,12 @@ package ooo_pkg;
   typedef struct packed {
     logic on, v, vs, gs; logic [1:0] prv; logic sum, mxr, gmxr; logic [1:0] mode, gmode; logic [15:0] asid; logic [13:0] vmid;
     logic pbmte, adue, gpbmte, gadue; logic [43:0] root, groot;
+    logic [1:0] pmm;                       // pointer masking: 0 off, 2 the top 7 bits, 3 the top 16
   } vctx_t;
+  // pointer masking: the ignored bits copy the highest one kept, or are zero when the first stage does not translate
+  function automatic logic [63:0] pm(input logic [63:0] a, input vctx_t c);
+    return c.pmm == 2'd2 ? {{7{c.vs & a[56]}}, a[56:0]} : c.pmm == 2'd3 ? {{16{c.vs & a[47]}}, a[47:0]} : a;
+  endfunction
   function automatic logic va_ok(input logic [63:0] a, input vctx_t c);       // canonical; or a guest physical address that fits
     if (c.vs) return c.mode == 2'd0 ? (&a[63:38] || !(|a[63:38])) : c.mode == 2'd1 ? (&a[63:47] || !(|a[63:47])) : (&a[63:56] || !(|a[63:56]));
     return c.gmode == 2'd0 ? a[63:41] == 0 : c.gmode == 2'd1 ? a[63:50] == 0 : a[63:59] == 0;

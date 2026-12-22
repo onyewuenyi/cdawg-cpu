@@ -232,7 +232,7 @@ module lsu import ooo_pkg::*; (
       else begin ag[p] <= rr[p]; ag[p].v <= rr[p].v && !dead(rr[p].rob) && !rst; end
       m1[p] <= ag[p];
       m1[p].v <= ag[p].v && !dead(ag[p].rob) && !rst;
-      m1[p].a <= ag[p].a + {{32{ag[p].imm[31]}}, ag[p].imm};
+      m1[p].a <= pm(ag[p].a + {{32{ag[p].imm[31]}}, ag[p].imm}, ctx);
     end
     srr <= '{srp_v && !dead(sq_rob[srp_i[SQL-1:0]]) && !rst, srp_i, sq_rob[srp_i[SQL-1:0]], sq_size[srp_i[SQL-1:0]], sq_addr[srp_i[SQL-1:0]], 32'b0, sq_vec[srp_i[SQL-1:0]], sq_bm[srp_i[SQL-1:0]]};
     if (rs_v) sag <= '{!dead(rs.rob) && !rst, rs.sq, rs.rob, rs.isv ? rl_sz[NLD] : 3'(rs.msize), rs_a, rs.imm, rs.isv, rs.isv ? rl_bm[NLD] : 16'((17'd1 << (5'd1 << rs.msize)) - 17'd1)};
@@ -243,7 +243,7 @@ module lsu import ooo_pkg::*; (
     sm2 <= sm1; sm2.v <= s_ok && !rst; sm2.a <= s_pa; sm2_px <= s_px; sm2_a2 <= {s_line2, 6'b0};
   end
   xlen_t sag_a;
-  assign sag_a = sag.a + {{32{sag.imm[31]}}, sag.imm};
+  assign sag_a = pm(sag.a + {{32{sag.imm[31]}}, sag.imm}, ctx);
 
   // ---------------------------------------------------------------- M1: translation and protection
   // ports: loads, second page of loads, store, second page of the store, atomic

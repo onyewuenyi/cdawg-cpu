@@ -29,6 +29,12 @@ implemented_extensions:
   - { name: Zimop, version: "= 1.0.0" }
   - { name: Zcmop, version: "= 1.0.0" }
   - { name: H, version: "= 1.0.0" }
+  - { name: Smmpm, version: "= 1.0.0" }
+  - { name: Smnpm, version: "= 1.0.0" }
+  - { name: Ssnpm, version: "= 1.0.0" }
+  - { name: Smstateen, version: "= 1.0.0" }
+  - { name: Ssstateen, version: "= 1.0.0" }
+  - { name: Sscofpmf, version: "= 1.0.0" }
   - { name: Shcounterenw, version: "= 1.0.0" }
   - { name: Shgatpa, version: "= 1.0.0" }
   - { name: Shtvala, version: "= 1.0.0" }
@@ -410,7 +416,7 @@ params:
   MEDELEG_DELEGATABLE:
     [false, true, true, true, true, true, true, true, true, true, true, false, true, true, false, true, false, false, false, false, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
   MIDELEG_DELEGATABLE:
-    [false, true, true, false, false, true, true, false, false, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
+    [false, true, true, false, false, true, true, false, false, true, true, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
   # H params
   MUTABLE_MISA_H: false
   VSXLEN: [64]
@@ -430,6 +436,11 @@ params:
   REPORT_GPA_IN_TVAL_ON_STORE_AMO_GUEST_PAGE_FAULT: true
   TRAP_ON_ECALL_FROM_VS: true
   HCOUNTENABLE_EN: [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  HSTATEEN_ENVCFG_TYPE: rw
+  MSTATEEN_ENVCFG_TYPE: rw
+  SUPPORTED_PMLEN_SMMPM: [0, 7, 16]
+  SUPPORTED_PMLEN_SMNPM: [0, 7, 16]
+  SUPPORTED_PMLEN_SSNPM: [0, 7, 16]
   REPORT_ENCODING_IN_VSTVAL_ON_ILLEGAL_INSTRUCTION: true
   REPORT_ENCODING_IN_VSTVAL_ON_VIRTUAL_INSTRUCTION: true
   REPORT_VA_IN_VSTVAL_ON_BREAKPOINT: true

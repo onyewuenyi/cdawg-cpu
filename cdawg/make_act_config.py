@@ -9,6 +9,7 @@ here = Path(__file__).resolve().parent
 src, dst = here.parent / "config/rv64gc/act", here / "act"
 MISSING = "Zbkb Zbkx Zknh Zknd Zkne".split()
 ADDED = {"Zabha": "1.0.0", "Zawrs": "1.0.0", "Zimop": "1.0.0", "Zcmop": "1.0.0", "H": "1.0.0",
+         "Smmpm": "1.0.0", "Smnpm": "1.0.0", "Ssnpm": "1.0.0", "Smstateen": "1.0.0", "Ssstateen": "1.0.0", "Sscofpmf": "1.0.0",
          "Shcounterenw": "1.0.0", "Shgatpa": "1.0.0", "Shtvala": "1.0.0", "Shvsatpa": "1.0.0", "Shvstvala": "1.0.0", "Shvstvecd": "1.0.0"}      # beyond Wally's
 PARAMS = []
 dst.mkdir(exist_ok=True)
@@ -64,6 +65,7 @@ hyp = ["MUTABLE_MISA_H: false", "VSXLEN: [64]", "VUXLEN: [64]", "VMID_WIDTH: 14"
        "NUM_EXTERNAL_GUEST_INTERRUPTS: 0", "REPORT_GPA_IN_HTVAL_ON_GUEST_PAGE_FAULT: true", "REPORT_GPA_IN_TVAL_ON_INSTRUCTION_GUEST_PAGE_FAULT: true",
        "REPORT_GPA_IN_TVAL_ON_INTERMEDIATE_GUEST_PAGE_FAULT: true", "REPORT_GPA_IN_TVAL_ON_LOAD_GUEST_PAGE_FAULT: true",
        "REPORT_GPA_IN_TVAL_ON_STORE_AMO_GUEST_PAGE_FAULT: true", "TRAP_ON_ECALL_FROM_VS: true", "HCOUNTENABLE_EN: [" + ", ".join(["true"] * 32) + "]"]
+hyp += ["HSTATEEN_ENVCFG_TYPE: rw", "MSTATEEN_ENVCFG_TYPE: rw"] + [f"SUPPORTED_PMLEN_{e}: [0, 7, 16]" for e in ("SMMPM", "SMNPM", "SSNPM")]
 hyp += [f"REPORT_ENCODING_IN_VSTVAL_ON_{e}: true" for e in VST] + [f"REPORT_VA_IN_VSTVAL_ON_{e}: true" for e in VSV]
 hyp += [f"SV{n}{k}_TRANSLATION: true" for n in (39, 48, 57) for k in ("_VSMODE", "X4")] + [f'TINST_VALUE_ON_{e}: "always zero"' for e in TIN]
 y = y.rstrip("\n") + "\n  # H params\n" + "".join(f"  {h}\n" for h in hyp)
@@ -74,7 +76,7 @@ def deleg(y, name, on):
         return m[1] + "[" + ", ".join(v) + "]"
     y, n = re.subn(rf"(  {name}:\s*)\[([^\]]*)\]", f, y); assert n == 1, name
     return y
-y = deleg(deleg(y, "MEDELEG_DELEGATABLE", (10, 20, 21, 22, 23)), "MIDELEG_DELEGATABLE", (2, 6, 10))
+y = deleg(deleg(y, "MEDELEG_DELEGATABLE", (10, 20, 21, 22, 23)), "MIDELEG_DELEGATABLE", (2, 6, 10, 13))
 for p in PARAMS:
     y = re.sub(rf"^  {p}: .*\n", "", y, flags=re.M)
 if "Sv39" in MISSING:
@@ -93,9 +95,13 @@ for e in MISSING:
         print(f"note: {e} not switched off in sail.json ({n} matches)")
 s, n = re.subn(r'"support_level": "Disabled"', '"support_level": "Full"', s); assert n == 1
 for e in ADDED:
-    s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )false', r"\1true", s); assert n == 1, e
+    s, n = re.subn(rf'(\n +"{e}": \{{[^{{}}]*?"supported": )false', r"\1true", s); assert n == 1, e
+# state enables: only the envcfg bit besides SE.  Counter events: the core numbers them 0x101 up, and fences are the first.
+s, n = re.subn(r'("[mh]stateen0": \{[^}]*"ENVCFG": )"CSRBit_ReadOnlyZero"', r'\1"CSRBit_Writable"', s); assert n == 2
+s, n = re.subn(r'"event_selectors": \[\]', '"event_selectors": [{"event": "EV_FENCE", "selector": {"len": 64, "value": "0x101"}}]', s); assert n == 1
 # hypervisor
-for k, v in (('"value": "0x0000_0000_0000_b3FE"', '"value": "0x0000_0000_00F0_b7FE"'), ('"geilen": 63', '"geilen": 0')):
+for k, v in (('"value": "0x0000_0000_0000_b3FE"', '"value": "0x0000_0000_00F0_b7FE"'), ('"geilen": 63', '"geilen": 0'),
+             ('"value": "0x0000_0000_0000_0222"', '"value": "0x0000_0000_0000_2222"')):
     assert s.count(k) == 1, k
     s = s.replace(k, v)
 s, n = re.subn(r'("hcounteren_writable_bits": \{\s*"len": 32,\s*"value": )"0x0"', r'\1"0xFFFF_FFFF"', s); assert n == 1
@@ -121,3 +127,12 @@ for f in ("link.ld", "rvmodel_macros.h"):
     shutil.copy(src / f, dst / f)
 t = (src / "test_config.yaml").read_text().replace("cvw-rv64gc", "cdawg")
 (dst / "test_config.yaml").write_text(t)
+m = (dst / "rvmodel_macros.h").read_text()
+i = m.rindex("#endif")
+(dst / "rvmodel_macros.h").write_text(m[:i] + """// counter-overflow tests: count fences
+#define RVMODEL_HPM_COUNTER 3
+#define RVMODEL_MHPMEVENT_VAL 0x101
+#define RVMODEL_MHPMEVENT_CODE(_R1, _R2) \\
+    fence
+
+""" + m[i:])

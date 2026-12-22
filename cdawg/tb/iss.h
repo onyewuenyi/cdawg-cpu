@@ -20,7 +20,7 @@ struct Iss {
   u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
   void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
   // virtual accesses: the model walks the page tables itself; permissions are left to the architecture tests
-  u64 satp = 0, vsatp = 0, hgatp = 0; int prv = 3, dprv = 3; bool virt = false, dvirt = false;
+  u64 satp = 0, vsatp = 0, hgatp = 0; int prv = 3, dprv = 3; bool virt = false, dvirt = false; int dpmm = 0;
   // one stage; for the second one top is 2: its root table is four pages long
   u64 walk(u64 atp, u64 va, bool g) const {
     if (!(atp >> 63)) return va;
@@ -40,7 +40,11 @@ struct Iss {
     virt2 = v; u64 a = walk(v ? vsatp : satp, va, false);
     return v && a != ~0ull ? walk(hgatp, a, true) : a;
   }
-  u64 tr(u64 va, int p) const { return trv(va, p, dvirt); }
+  // pointer masking: 7 or 16 top bits ignored; they copy the next one when the first stage translates
+  u64 tr(u64 va, int p) const {
+    if (dpmm) { int n = dpmm == 2 ? 7 : 16; bool on = p != 3 && (dvirt ? vsatp : satp) >> 63; va = on ? (u64)((s64)(va << n) >> n) : va << n >> n; }
+    return trv(va, p, dvirt);
+  }
   bool vin(u64 a, int n) const { return in(tr(a, dprv), 1) && in(tr(a + n - 1, dprv), 1); }
   u64 vrd(u64 a, int n, int p) const { if ((a & 4095) + n <= 4096) return rd(tr(a, p), n);
     u64 v = 0; for (int k = 0; k < n; k++) v |= rd(tr(a + k, p), 1) << 8 * k; return v; }

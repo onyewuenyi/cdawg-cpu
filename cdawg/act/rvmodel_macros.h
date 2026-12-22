@@ -176,4 +176,10 @@
 // RVMODEL_SET_SSW_INT / RVMODEL_CLR_SSW_INT are intentionally undefined: Wally has no
 // supervisor software interrupt controller, so the test environment raises and clears SSI through mip.SSIP.
 
+// counter-overflow tests: count fences
+#define RVMODEL_HPM_COUNTER 3
+#define RVMODEL_MHPMEVENT_VAL 0x101
+#define RVMODEL_MHPMEVENT_CODE(_R1, _R2) \
+    fence
+
 #endif // _RVMODEL_MACROS_H

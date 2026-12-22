@@ -46,6 +46,7 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic [1:0]         st_size,
   output logic [63:0]        tr_vsatp, tr_hgatp,
   output logic               tr_virt, tr_dvirt,
+  output logic [1:0]         tr_dpmm,
   output logic [63:0]        tr_satp,         // translation state the committing instructions ran under
   output logic [1:0]         tr_prv, tr_dprv,
   input  logic               vund,            // vector: leave agnostic elements undisturbed
@@ -102,7 +103,7 @@ module core import ooo_pkg::*; import cvw::*; (
           .m_v(pw_v), .m_pa(pw_pa), .m_ack(pw_ack), .m_d(pw_d), .m_we(pw_we), .m_wd(pw_wd), .rv(rw_v), .rva(rtval[hi]), .racc(rw_acc), .rctx(rw_ctx),
           .rdone(rw_done), .rres(rw_res), .rgpa(rw_gpa), .rimp(rw_imp));
   always_ff @(posedge clk) if (rst || cf) begin
-    tr_satp <= satp; tr_vsatp <= vsatp; tr_hgatp <= hgatp; tr_prv <= prv; tr_dprv <= dctx.prv; tr_virt <= virt; tr_dvirt <= dctx.v;
+    tr_satp <= satp; tr_vsatp <= vsatp; tr_hgatp <= hgatp; tr_prv <= prv; tr_dprv <= dctx.prv; tr_virt <= virt; tr_dvirt <= dctx.v; tr_dpmm <= dctx.pmm;
   end
   frontend fe(.clk, .rst, .reset_pc, .redir(fe_redir), .ftq_head, .train, .ib_out(ibo), .ib_v(ibv), .ib_pop(ibpop),
               .inval(ic_inval), .req_v(i_v), .req_addr(i_addr), .req_id(i_id), .req_rdy(i_rdy), .rsp_v(ir_v), .rsp_id(ir_id),
@@ -505,7 +506,7 @@ module core import ooo_pkg::*; import cvw::*; (
     .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .sp_v, .sp_p, .sp_bad, .sp_bp, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
     .tlb_fill(dw_fill), .walk_busy(dw_busy), .tlb_e, .walk_v(dw_v), .walk_va(dw_va), .walk_ns(dw_ns), .ns_ctx, .ns_hv(y_hv), .ns_hx(y_hx), .ns_mis(hl_mis), .pw_v, .pw_we, .pw_pa, .pw_wd, .pw_ack, .pw_d, .ns_cbo(hu.instr[22:20]), .l2_fl(d_fl), .l2_inv(d_inv), .l2_fdone(d_fdone),
     .viol_v, .viol_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(hop == S_VEC ? (vm_we ? S_VST : S_VLD) : hop == S_HLV ? S_VLD : hop == S_HSV ? S_VST : hop), .ns_chk(hop == S_VEC ? vm_chk : hl_chk), .ns_f5(hop == S_VEC || y_hv ? 5'b11111 : hu.instr[31:27]),
-    .ns_size(hop == S_VEC ? vm_size : hl_mis ? 2'd0 : hu.msize), .ns_addr(hop == S_VEC ? vm_a : y_hv ? sa + 64'(hl_k) : sa), .ns_wd(hop == S_VEC ? vm_wd : y_hv ? sb >> {hl_k, 3'b0} : sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .clean_v, .clean_done, .sq_idle, .io_busy,
+    .ns_size(hop == S_VEC ? vm_size : hl_mis ? 2'd0 : hu.msize), .ns_addr(ns_a), .ns_wd(hop == S_VEC ? vm_wd : y_hv ? sb >> {hl_k, 3'b0} : sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .clean_v, .clean_done, .sq_idle, .io_busy,
     .io_v, .io_we, .io_addr, .io_wd, .io_size, .io_ack, .io_rd, .l2_v(d_v), .l2_we(d_we), .l2_line(d_line), .l2_wd(d_wd),
     .l2_id(d_id), .l2_rdy(d_rdy), .f_v(dr_v), .f_id(dr_id), .f_d(dr_d), .f_rdy(dr_rdy), .ev_dmiss(ev[2]), .ev_pf(ev[3]), .ev_fwd(ev[4]),
     .vs_v(tr_vst), .vs_a(tr_vsa), .vs_d(tr_vsd), .vs_s(tr_vss), .dr_v(st_v), .dr_addr(st_addr), .dr_data(st_data), .dr_size(st_size));
@@ -553,6 +554,10 @@ module core import ooo_pkg::*; import cvw::*; (
     end
   vctx_t       ns_ctx;
   assign ns_ctx = y_hv ? hctx : dctx;
+  vctx_t       pmctx;                         // hlvx reads as a fetch does: no pointer masking
+  xlen_t       ns_a;
+  always_comb begin pmctx = ns_ctx; if (y_hx) pmctx.pmm = 0; end
+  assign ns_a = pm(hop == S_VEC ? vm_a : y_hv ? sa + 64'(hl_k) : sa, pmctx);
   wire         y_mem = hop inside {S_LR, S_SC, S_AMO, S_CBO} && !cbo_ill;
   wire         y_wen = hop == S_CSRRW || hu.instr[19:15] != 0;
   // earlier stores may hold page-table entries, so satp waits for them
@@ -618,6 +623,8 @@ module core import ooo_pkg::*; import cvw::*; (
     endcase
   end
   logic [3:0] cinstr;
+  // what the performance counters can count, in the order of their selectors (0x101 up)
+  logic [NHEV-1:0][3:0] hev;
   logic [4:0] fp_fl;
   logic       fp_dirty;
   csr csr(.clk, .rst, .acc(yst == Y_EX && y_csr && y_csrgo), .addr(hu.instr[31:20]), .op(hop == S_CSRRW ? 2'd0 : hop == S_CSRRS ? 2'd1 : 2'd2),
@@ -626,11 +633,13 @@ module core import ooo_pkg::*; import cvw::*; (
     .trap_val2(gpf ? fgpa >> 2 : '0), .trap_inst(gpf && fimp != 0 ? (fimp == 2'd1 ? 64'h3000 : 64'h3020) : '0), .trap_gva(!trap_int && fgva),
     .mret(yst == Y_EX && hop == S_MRET && !mret_ill), .sret(yst == Y_EX && hop == S_SRET && !sret_ill), .ret_pc,
     .mret_ill, .sret_ill, .wfi_ill, .sfence_ill, .cbi_ill, .cbc_ill, .cbz_ill, .sinval_ill, .hfence_ill, .gfence_ill, .hlv_ill,
-    .sret_vir, .wfi_vir, .sfence_vir, .sinval_vir, .cbi_vir, .cbc_vir, .cbz_vir, .hctx, .vsatp, .hgatp, .virt, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .vs, .v_dirty(v_dirty || cvdirty), .vcw, .vcd, .vl(64'(svl)), .vtype, .vstart, .vxrm, .vxsat, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
+    .sret_vir, .wfi_vir, .sfence_vir, .sinval_vir, .cbi_vir, .cbc_vir, .cbz_vir, .hctx, .vsatp, .hgatp, .virt, .hev, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .vs, .v_dirty(v_dirty || cvdirty), .vcw, .vcd, .vl(64'(svl)), .vtype, .vstart, .vxrm, .vxsat, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
 
   // ------------------------------------------------------------------ commit
   assign irq_take = irq && head_v && hu.first && !cf && !rdone_a[hi] && yst == Y_IDLE && !io_busy && !io_v;
   logic [3:0]     nc, nbr, ncl;
+  // fences, instruction and data cache misses, branch recoveries, ordering replays, branches, loads, stores, instruction and data TLB fills
+  assign hev = {4'(dw_fill), 4'(iw_fill), cm_st, cm_ld, nbr, 4'(ev[6]), 4'(ev[5]), 4'(ev[2]), 4'(ev[0]), 4'(yst == Y_EX && hop == S_FENCE && y_fin)};
   logic [CW-1:0]  cv;
   logic           cflush, pfreal;                 // the fault at the head has been confirmed
   always_ff @(posedge clk) if (rst || trap || cf) pfreal <= 0; else if (rw_v && rw_done && !rw_ok) pfreal <= 1;
@@ -771,7 +780,7 @@ module core import ooo_pkg::*; import cvw::*; (
       if (y_fin) begin
         rdone_a[hi] <= 1; rexc[hi] <= y_exc; rcause[hi] <= y_cause;
         if (hop == S_VEC && !y_exc) rff[hi] <= v_ffl;
-        rtval[hi] <= y_mem ? sa : y_hv && !hlv_ill ? (y_exc ? sa + 64'(hl_k) : '0) : (hop == S_VEC && v_mexc) ? v_tval : y_exc ? 64'(hu.instr) : '0;
+        rtval[hi] <= y_mem ? ns_a : y_hv && !hlv_ill ? (y_exc ? ns_a : '0) : (hop == S_VEC && v_mexc) ? pm(v_tval, dctx) : y_exc ? 64'(hu.instr) : '0;
         if (y_wr) prf[hu.pd] <= y_d;
       end
       if (rw_v && rw_done && rw_res == 2'd2) rcause[hi] <= rcause[hi] == 5'd12 ? 5'd1 : rcause[hi] == 5'd13 ? 5'd5 : 5'd7;
