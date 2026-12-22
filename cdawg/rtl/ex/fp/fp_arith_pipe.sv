@@ -2,14 +2,18 @@
 // Fully pipelined, 4 cycles: add, multiply, fused multiply-add, compare, classify, sign injection, conversion and move.
 // Everything except divide and square root, which are in fp_divsqrt_pipe.
 // Wally's fctrl decodes the instruction one cycle before the operands arrive.
+// v follows an operation down the pipe.  With GATE set, the wide data registers are clocked and the first stage sees its operands only
+// for a real operation, and y and fl are valid only while yv is set.  fctrl's own control registers are always clocked.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-module fp_arith_pipe import cvw::*; (
+module fp_arith_pipe import cvw::*; #(parameter bit GATE = ooo_pkg::GATE_FP_ARITH) (
   input  logic        clk, rst,
+  input  logic        v,              // an operation is in the operand-read stage
   input  logic [2:0]  frm,
   input  logic [31:0] instr,          // operand-read stage
   input  logic [63:0] a, b, c,        // first execute stage; a may be an integer source
   output logic [63:0] y,              // fourth execute stage
-  output logic [4:0]  fl
+  output logic [4:0]  fl,
+  output logic        yv
 );
   `include "config.vh"
   `include "parameter-defs.vh"
@@ -24,15 +28,20 @@ module fp_arith_pipe import cvw::*; (
     .FRegWriteW(), .FWriteIntE(WIntE), .FWriteIntM(WIntM), .Adr1D(), .Adr2D(), .Adr3D(), .Adr1E(), .Adr2E(), .Adr3E(),
     .IllegalFPUInstrD(), .FDivStartE(), .IDivStartE());
 
+  logic        v1, v2, v3;            // operation in the first, second and third execute stage
+  always_ff @(posedge clk) begin v1 <= v && !rst; v2 <= v1 && !rst; v3 <= v2 && !rst; yv <= v3 && !rst; end
+  logic [63:0] ai, bi, ci;
+  operand_isolate #(.W(192), .EN(GATE)) iso(.en(v1), .d({a, b, c}), .q({ai, bi, ci}));
+
   // add and subtract are a*1+b; multiply is a*b+0
   logic [63:0] one, zero, x, yy, z;
   wire         isfma = PpE == POSTPROC_FMA;
   always_comb begin
     one  = FmtE == 2'd1 ? 64'h3ff0_0000_0000_0000 : FmtE == 2'd0 ? 64'hffff_ffff_3f80_0000 : 64'hffff_ffff_ffff_3c00;
     zero = FmtE == 2'd1 ? 64'h0 : FmtE == 2'd0 ? 64'hffff_ffff_0000_0000 : 64'hffff_ffff_ffff_0000;
-    x  = a;
-    yy = (isfma && OpE[2] && OpE[1]) ? one : b;
-    z  = !OpE[2] ? c : OpE[1] ? b : zero;
+    x  = ai;
+    yy = (isfma && OpE[2] && OpE[1]) ? one : bi;
+    z  = !OpE[2] ? ci : OpE[1] ? bi : zero;
   end
 
   logic                Xs, Ys, Zs, XNaN, YNaN, ZNaN, XSNaN, YSNaN, ZSNaN, XSub, XZero, YZero, ZZero, XInf, YInf, ZInf, XMax;
@@ -65,14 +74,14 @@ module fp_arith_pipe import cvw::*; (
   assign {e.Xm, e.Ym, e.Zm} = {Xm, Ym, Zm};
   fma #(P) fma(.Xs, .Ys, .Zs, .Xe, .Ye, .Ze, .Xm, .Ym, .Zm, .XZero, .YZero, .ZZero, .OpCtrl(OpE), .ASticky(e.ASticky), .Sm(e.Sm),
     .InvA(e.InvA), .As(e.As), .Ps(e.Ps), .Ss(e.Ss), .Se(e.Se), .SCnt(e.SCnt));
-  fcvt #(P) fcvt(.Xs, .Xe, .Xm, .Int(a), .OpCtrl(OpE), .ToInt(WIntE), .XZero, .Fmt(FmtE), .Ce(e.Ce), .ShiftAmt(e.ShAmt),
+  fcvt #(P) fcvt(.Xs, .Xe, .Xm, .Int(ai), .OpCtrl(OpE), .ToInt(WIntE), .XZero, .Fmt(FmtE), .Ce(e.Ce), .ShiftAmt(e.ShAmt),
     .ResSubnormUf(e.SubUf), .Cs(e.Cs), .IntZero(e.IntZero), .LzcIn(e.LzcIn));
 
   logic [63:0] cmpf, cmpi, sgn, cls, rnd, imm, mvi, mvx;
   logic        cmpnv, rnv, rnx;
   logic [4:0]  rs1E;
   logic [1:0]  fmt2E;
-  always_ff @(posedge clk) begin rs1E <= instr[19:15]; fmt2E <= instr[26:25]; end
+  always_ff @(posedge clk) begin rs1E <= instr[19:15]; fmt2E <= instr[26:25]; end       // too few for a clock gate
   fcmp #(P) fcmp(.Fmt(FmtE), .OpCtrl(OpE), .Zfa(ZfaE), .Xs, .Ys, .Xe, .Ye, .Xm, .Ym, .XZero, .YZero, .XNaN, .YNaN, .XSNaN, .YSNaN,
     .X(x), .Y(yy), .CmpNV(cmpnv), .CmpFpRes(cmpf), .CmpIntRes(cmpi));
   fsgninj #(P) fsgn(.Xs, .Ys, .X(XBox), .Fmt(FmtE), .OpCtrl(OpE[1:0]), .SgnRes(sgn));
@@ -81,8 +90,8 @@ module fp_arith_pipe import cvw::*; (
   fli #(P) fli(.Rs1(rs1E), .Fmt(fmt2E), .Imm(imm));
   wire isrnd = OpE == 3'b100 && ZfaE;
   always_comb begin
-    mvi = FmtE == 2'd1 ? a : FmtE == 2'd0 ? {32'hffff_ffff, a[31:0]} : {48'hffff_ffff_ffff, a[15:0]};
-    mvx = FmtE == 2'd1 ? a : FmtE == 2'd0 ? {{32{a[31]}}, a[31:0]} : {{48{a[15]}}, a[15:0]};
+    mvi = FmtE == 2'd1 ? ai : FmtE == 2'd0 ? {32'hffff_ffff, ai[31:0]} : {48'hffff_ffff_ffff, ai[15:0]};
+    mvx = FmtE == 2'd1 ? ai : FmtE == 2'd0 ? {{32{ai[31]}}, ai[31:0]} : {{48{ai[15]}}, ai[15:0]};
     case ({OpE[2], &OpE[1:0] | isrnd})
       2'b00:   e.fres = sgn;
       2'b01:   e.fres = mvi;
@@ -93,7 +102,8 @@ module fp_arith_pipe import cvw::*; (
     e.nv = cmpnv && (OpE[2] || WIntE) && !isrnd || rnv && isrnd;
     e.nx = rnx && isrnd;
   end
-  always_ff @(posedge clk) begin m <= e; CvtIntM <= CvtIntE; end
+  gated_regs #(.T(em_t), .GATE(GATE)) m_regs(.clk, .en(v1), .d(e), .q(m));
+  always_ff @(posedge clk) CvtIntM <= CvtIntE;
 
   logic [63:0] ppr, cvi, y3;
   logic [4:0]  ppf, f3;
@@ -104,9 +114,8 @@ module fp_arith_pipe import cvw::*; (
     .CvtResSubnormUf(m.SubUf), .CvtShiftAmt(m.ShAmt), .ToInt(WIntM), .Zfa(ZfaM), .CvtLzcIn(m.LzcIn), .IntZero(m.IntZero),
     .PostProcRes(ppr), .PostProcFlg(ppf), .FCvtIntRes(cvi));
   // two more registers give synthesis room to spread the adder and rounder over the pipe
-  always_ff @(posedge clk) begin
-    y3 <= CvtIntM ? cvi : WIntM ? m.ires : ResM[0] ? ppr : m.fres;
-    f3 <= ResM == 2'b01 ? ppf : {m.nv, 3'b0, m.nx};
-    y <= y3; fl <= f3;
-  end
+  wire [63:0] y2 = CvtIntM ? cvi : WIntM ? m.ires : ResM[0] ? ppr : m.fres;
+  wire [4:0]  f2 = ResM == 2'b01 ? ppf : {m.nv, 3'b0, m.nx};
+  gated_regs #(.T(logic [68:0]), .GATE(GATE)) y3_regs(.clk, .en(v2), .d({y2, f2}), .q({y3, f3}));
+  gated_regs #(.T(logic [68:0]), .GATE(GATE)) y_regs(.clk, .en(v3), .d({y3, f3}), .q({y, fl}));
 endmodule

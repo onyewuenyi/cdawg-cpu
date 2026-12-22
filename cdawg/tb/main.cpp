@@ -155,5 +155,6 @@ int main(int argc, char** argv) {
       printf("  limited by  %s (front end %.0f%%, speculation %.0f%%, back end %.0f%% of slots)\n", c, front, spec, back); }
     fflush(stdout);
   }
+  t.final();
   return fails ? 1 : 0;
 }

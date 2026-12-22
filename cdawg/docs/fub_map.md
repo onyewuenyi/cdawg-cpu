@@ -28,7 +28,8 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `mem_dep_pred`, `stride_prefetch` | loads that must wait for a store; prefetcher |
 | | `tlb`, `ptw` | first-level TLB; page walker with the second-level TLB |
 | `l2` | `l2` | L2 cache and stream prefetcher |
-| `common` | `ooo_pkg`, `vpipe_pkg` | sizes and shared types |
+| `common` | `ooo_pkg`, `vpipe_pkg` | sizes, shared types, gating switches |
+| | `gated_regs`, `clock_gate`, `operand_isolate` | registers clocked only when needed; the clock gate for ASIC builds; idle logic inputs held at zero |
 
 `cdawg_top.sv` joins the core and the L2; the harness in `tb` models memory and devices. `fe/vfields.svh` is included by `vdec`, `vpipe`
 and `vec`.
@@ -49,5 +50,5 @@ and `vec`.
 | Serial vector engine (`vec`) | 1 | 1 |
 | Total | 20 | 12 |
 
-It has no valid input, so its data registers are clocked every cycle. No clock gating exists in `cdawg/rtl` today.
-Wally's `src/generic/clockgate.sv` is available.
+It is the only block with clock gating so far, switched on with `GATING=1`. Its enable follows the operation down the pipe; vector lanes
+without an element stay off. `clock_gate` wraps Wally's `src/generic/clockgate.sv`.

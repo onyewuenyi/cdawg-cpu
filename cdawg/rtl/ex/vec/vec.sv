@@ -290,7 +290,9 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
     if (fc2i || fi2c) fi[21:20] = {1'b1, !vs1[0]};
   end
   wire fdstart = go && run && st == V_RUN && !over && fpu && act && fdv;
-  fp_arith_pipe fp(.clk, .rst, .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fy), .fl(fl1));
+  logic yv;                                  // the operands stay the same throughout; the operation enters so that its result is there when dc is 0
+  fp_arith_pipe fp(.clk, .rst, .v(st == V_FP && dc == 7'd4 && !fest), .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fy), .fl(fl1), .yv);
+  fp_result: assert property (@(posedge clk) disable iff (rst) st == V_FP && dc == 0 && !fest |-> yv);
   fp_divsqrt_pipe fd(.clk, .rst, .start(fdstart), .kill(1'b0), .frm, .instr(fi), .a(fa), .b(fb), .busy(), .done(fd_done), .y(fy2), .fl(fl2));
   vfest est(.x(a), .e(sew), .sq(!vs1[0]), .frm, .y(fye), .fl(fle));
   always_comb begin

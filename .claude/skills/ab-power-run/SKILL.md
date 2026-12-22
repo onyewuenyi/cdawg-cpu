@@ -6,10 +6,11 @@ argument-hint: "[program.elf ...]"
 
 # Compare gated and ungated builds
 
-**Check first:** `grep -rn GATING_EN cdawg/rtl`. If there is no such parameter, stop and say so: the comparison needs it.
+**Quickest:** `make -C cdawg gating` builds the variants and does steps 2 to 5. Read its output, then report. The switches are
+`GATING_EN` and one `GATE_*` per block in `cdawg/rtl/common/ooo_pkg.sv`.
 
 1. Commit or stash first, so both builds come from one commit. Record its hash.
-2. Build both variants into separate folders with `make -C cdawg B=...`, differing only in `GATING_EN`. Do the same with `TIER=small`.
+2. Build both variants: `make -C cdawg` and `make -C cdawg GATING=1`, and the same with `TIER=small`. Folders are chosen automatically.
 3. Run the same programs to completion on both. Default: the ones in `cdawg/run_cycles.sh`.
 4. **Equivalence:** retired trace (`+trace=N`, on stderr) and total cycles must be identical. Any difference is a defect: stop and report it.
 5. **Proxy:** for each gated register group, flop count times the fraction of cycles its clock is enabled, before and after.

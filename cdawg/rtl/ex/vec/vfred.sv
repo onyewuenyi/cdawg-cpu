@@ -49,7 +49,9 @@ module vfred import ooo_pkg::*; (
     if (!c[t].z) case (ed) 1: y[15:0] = c[t].acc[15:0]; 2: y[31:0] = c[t].acc[31:0]; default: y[63:0] = c[t].acc; endcase
     n = '0; for (int j = 0; j < 4; j++) n += 3'(c[j].b);
   end
-  fp_arith_pipe f(.clk, .rst, .frm, .instr(fi), .a(box(c[t].acc, ed)), .b(c[t].w ? f2w(el, c[t].e[1]) : box(el, c[t].e)), .c('0), .y(fy), .fl(ff));
+  logic yv;
+  fp_arith_pipe f(.clk, .rst, .v(c[tn].b && c[tn].act != 0), .frm, .instr(fi), .a(box(c[t].acc, ed)), .b(c[t].w ? f2w(el, c[t].e[1]) : box(el, c[t].e)), .c('0), .y(fy), .fl(ff), .yv);
+  fp_result: assert property (@(posedge clk) disable iff (rst) c[tn].f |-> yv);
   always_ff @(posedge clk) begin
     if (c[tn].f) begin c[tn].acc <= fy; c[tn].fl <= c[tn].fl | ff; c[tn].f <= 0; end
     if (c[tn].b) c[tn].r <= 1;

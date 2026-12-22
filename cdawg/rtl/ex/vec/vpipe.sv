@@ -274,7 +274,9 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
         fa = f1.sab ? B : A; fb = f1.sab ? A : B; fc = D;
         if (f1.sfd) begin fb = D; fc = A; end
       end
-      fp_arith_pipe f(.clk, .rst, .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fr[l]), .fl(ff[l]));
+      logic yv;                                // lanes past the last element of this width do nothing
+      fp_arith_pipe f(.clk, .rst, .v(v && u.op == 6'(VO_FP) && l < (16 >> we)), .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fr[l]), .fl(ff[l]), .yv);
+      fp_result: assert property (@(posedge clk) disable iff (rst) v4 && is_f4 && l < (16 >> f4.we) |-> yv);
       always_comb begin
         logic [63:0] y, hi; logic fits;
         y = fr[l]; fg[l] = ff[l]; hi = f4.de == 0 ? 64'h7f : 64'h7fff;

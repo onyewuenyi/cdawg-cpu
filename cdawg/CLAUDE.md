@@ -12,16 +12,18 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 | `make -C cdawg lint` | Verilator lint of both cores; prints FILE:LINE of new messages only | 10 s |
 | `make -C cdawg smoke` | architecture-test sample and random programs, big core | 15 s, plus the build |
 | `make -C cdawg cycles` | 15 benchmarks on both cores, compared with the baseline | 1 minute |
+| `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
 | `make -C cdawg regress` | everything, both cores | about 15 minutes; run it in the background |
 
 One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
-There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.md)).
+Variants: `GATING=1` (clock gating on; default off), `ASIC=1` (latch-based gates), `CHECK=1` (assertions, random data in idle gated registers).
+Each has its own folder, such as `build-gated-check`. There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.md)).
 
 ## Where things are
 
 | Folder | Contents |
 |---|---|
-| `rtl/common` | `ooo_pkg`: every size, both cores (`CDAWG_SMALL`), shared types |
+| `rtl/common` | `ooo_pkg`: every size, both cores (`CDAWG_SMALL`), shared types, gating switches; `gated_regs`, `clock_gate`, `operand_isolate` |
 | `rtl/fe` | front end: fetch, I-cache, branch prediction, instruction buffer, scalar and vector decode |
 | `rtl/ooo` | out-of-order control: `rename`, `rob`, `iq`, `int_regfile`, `csr`; `core` connects everything and holds the pipes, serial unit and commit |
 | `rtl/ex/int`, `rtl/ex/fp`, `rtl/ex/vec` | integer, floating-point and vector units |
@@ -54,7 +56,8 @@ There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.
 
 ## Traps
 
-- The simulator is built with `--noassert` and has no X values: assertions in the RTL do not run in the normal build.
+- The simulator is built with `--noassert` and has no X values: assertions in the RTL run only in `CHECK=1` builds.
+- zsh does not split variables into words: `make $V` with `V="A=1 B=1"` sets A to `1 B=1`.
 - The checking model does not cover vector results, traps or CSR reads. The architecture tests and `run_vrandom.sh` do.
 - Sail is the reference for vector sums, so floating-point reductions add in element order.
 - `vdot4*` is a draft and off until bit 0 of CSR 0x7c0 is set. Only `run_vdot.sh` tests it.

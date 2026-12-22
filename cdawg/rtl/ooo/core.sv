@@ -377,7 +377,9 @@ module core import ooo_pkg::*; import cvw::*; (
     end
   end
   for (genvar p = 0; p < NFP; p++) begin : fps
-    fp_arith_pipe fp(.clk, .rst, .frm, .instr(rf[p].instr), .a(fx_a[p]), .b(fx_b[p]), .c(fx_c[p]), .y(f4_y[p]), .fl(f4_fl[p]));
+    logic yv;
+    fp_arith_pipe fp(.clk, .rst, .v(rf_v[p]), .frm, .instr(rf[p].instr), .a(fx_a[p]), .b(fx_b[p]), .c(fx_c[p]), .y(f4_y[p]), .fl(f4_fl[p]), .yv);
+    fp_result: assert property (@(posedge clk) disable iff (rst) f4_v[p] |-> yv);
   end
   uop_t  fdivu; xlen_t fdiv_y; logic [4:0] fdiv_fl; logic fdiv_busy, fdiv_done, fdiv_kill;
   assign fdiv_kill = cf || (kill.valid && younger(fdivu.rob, kill.rob));
