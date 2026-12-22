@@ -41,7 +41,9 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 | Zicond | yes | yes | yes | done |
 | V, Zvfh | yes | yes | yes | done; slow, see above |
 | Zabha, Zawrs, Zimop, Zcmop, Zicbom, Zicboz, Zicbop, Svadu, Svpbmt | yes | yes | yes | done |
-| H, Zicfilp, Zicfiss | yes | yes | yes | todo |
+| H, Sv39x4/48x4/57x4, Sh* | yes | yes | yes | done |
+| Ssnpm, Smnpm, Smmpm, Smstateen, Ssstateen, Sscofpmf | yes | yes | yes | todo |
+| Zicfilp, Zicfiss | yes | yes | yes | todo |
 | Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/b, Zvksed, Zvksh | yes | yes | yes | done. Sail 0.17.1 wrongly wants the scalar-key register of the `.vs` forms aligned; fixed after that release |
 | Zkt | n/a | yes | no | todo; integer divide is variable-latency, but Zkt does not cover divide |
 | Zalasr | no | not listed | no | todo, needs a newer assembler |
@@ -125,7 +127,7 @@ Area, energy and clock speed have not been measured for either.
 2. Fusion, move/zero elimination, larger predictor, 8-wide.
 3. Vector: a second floating-point pipe, 16-bit and reducing floating point, strided and indexed memory at speed. (Two 128-bit out-of-order
    pipes for the common instructions are done; the rest are correct but serial.)
-4. Hypervisor; with vector, the large missing pieces of RVA23.
+4. Remaining RVA23 pieces: pointer masking, state enables, counter overflow. (The hypervisor is done.)
 5. Cache hierarchy, then coherence for 4 cores.
 6. Micro-op cache, stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
 7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point.

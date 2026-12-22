@@ -70,7 +70,7 @@
     },
     "hcounteren_writable_bits": {
       "len": 32,
-      "value": "0x0"
+      "value": "0xFFFF_FFFF"
     },
     // `mtvec.{direct,vectored}.supported` indicates whether the
     // corresponding mode is supported for `mtvec`.  At least one mode
@@ -108,10 +108,10 @@
     },
     "vstvec": {
       "direct": {
-        "supported": false
+        "supported": true
       },
       "vectored": {
-        "supported": false,
+        "supported": true,
         "base_alignment": 2
       }
     },
@@ -125,7 +125,7 @@
       // not exist.
       "delegatable_bits": {
         "len": 64,
-        "value": "0x0000_0000_0000_b3FE"
+        "value": "0x0000_0000_00F0_b7FE"
       }
     },
     "mideleg": {
@@ -159,10 +159,10 @@
     // `xtval` registers.
     "xtval_nonzero": {
       "illegal_instruction": true,
-      "virtual_instruction": false,
-      "load_guest_page_fault": false,
-      "samo_guest_page_fault": false,
-      "fetch_guest_page_fault": false,
+      "virtual_instruction": true,
+      "load_guest_page_fault": true,
+      "samo_guest_page_fault": true,
+      "fetch_guest_page_fault": true,
       "software_breakpoint": true,
       "hardware_breakpoint": true,
       "load_address_misaligned": true,
@@ -689,8 +689,8 @@
 
     "H": {
       "mutable_misa": false,
-      "supported": false,
-      "geilen": 63,
+      "supported": true,
+      "geilen": 0,
       // Whether hedeleg[0] (the bit corresponding to instruction address misaligned exceptions)
       // is writable. Must be true if compressed instructions are not supported.
       "hedeleg_zero_writable": true,
@@ -703,14 +703,14 @@
       // (including compressed forms), LR/SC, AMOs, HLV/HLVX/HSV and CBOs.
       // If false, zero is written instead.
       "transformed_instruction": {
-        "load_access_fault": true,
-        "load_address_misaligned": true,
-        "load_guest_page_fault": true,
-        "load_page_fault": true,
-        "samo_access_fault": true,
-        "samo_address_misaligned": true,
-        "samo_guest_page_fault": true,
-        "samo_page_fault": true
+        "load_access_fault": false,
+        "load_address_misaligned": false,
+        "load_guest_page_fault": false,
+        "load_page_fault": false,
+        "samo_access_fault": false,
+        "samo_address_misaligned": false,
+        "samo_guest_page_fault": false,
+        "samo_page_fault": false
       },
       "hgatp_modes": {
         "Sv32x4": false,
@@ -722,13 +722,13 @@
     },
 
     "Sha": { "supported": false },
-    "Shcounterenw": { "supported": false },
-    "Shgatpa": { "supported": false },
+    "Shcounterenw": { "supported": true },
+    "Shgatpa": { "supported": true },
     "Shlcofideleg": { "supported": false },
-    "Shtvala": { "supported": false },
-    "Shvsatpa": { "supported": false },
-    "Shvstvala": { "supported": false },
-    "Shvstvecd": { "supported": false },
+    "Shtvala": { "supported": true },
+    "Shvsatpa": { "supported": true },
+    "Shvstvala": { "supported": true },
+    "Shvstvecd": { "supported": true },
     "Sstvecd": { "supported": true },
     "Svukte": { "supported": false },
     "Zilx": { "supported": false },

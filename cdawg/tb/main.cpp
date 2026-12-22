@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
         inst++; last = cyc;
         if (trace > 0) { trace--; fprintf(stderr, "%8llu %016llx %08x x%-2d %016llx\n", cyc, pc, in, rdv ? rdn : 0, rdv ? wd : 0); }
         if (check && res < 0) {
-          iss.satp = t.tr_satp; iss.prv = t.tr_prv; iss.dprv = t.tr_dprv;
+          iss.satp = t.tr_satp; iss.prv = t.tr_prv; iss.dprv = t.tr_dprv; iss.vsatp = t.tr_vsatp; iss.hgatp = t.tr_hgatp; iss.virt = t.tr_virt; iss.dvirt = t.tr_dvirt;
           if (resync) { iss.pc = pc; resync = false; }
           u64 ep = iss.pc, old[64]; memcpy(old, iss.x, sizeof old); auto o = iss.step(wd);
           // compressed HINTs may be expanded to a nop: not writing is the same as writing the old value

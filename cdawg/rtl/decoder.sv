@@ -150,15 +150,19 @@ module decoder import ooo_pkg::*; (
         u.fu = FU_SYS;
         case (f3)
           3'b000: case (i)
-            32'h00000073: begin u.fu = FU_NONE; u.exc = 1; u.cause = 4'd8; end         // ecall; the mode is added at commit
-            32'h00100073: begin u.fu = FU_NONE; u.exc = 1; u.cause = 4'd3; end
+            32'h00000073: begin u.fu = FU_NONE; u.exc = 1; u.cause = 5'd8; end         // ecall; the mode is added at commit
+            32'h00100073: begin u.fu = FU_NONE; u.exc = 1; u.cause = 5'd3; end
             32'h30200073: u.op = 6'(S_MRET);
             32'h10200073: u.op = 6'(S_SRET);
             32'h10500073: u.op = 6'(S_WFI);
             32'h00d00073, 32'h01d00073: u.fu = FU_ALU;                                 // wrs.nto, wrs.sto: end the wait at once
-            default: if (((f7 == 7'h09 || f7 == 7'h0b) && i[11:7] == 0) || i == 32'h18000073 || i == 32'h18100073) begin u.op = 6'(S_SFENCE); r1 = f7 != 7'h0c; r2 = r1; end else bad = 1;
+            default: if (((f7 == 7'h09 || f7 == 7'h0b) && i[11:7] == 0) || i == 32'h18000073 || i == 32'h18100073) begin u.op = 6'(S_SFENCE); r1 = f7 != 7'h0c; r2 = r1; end
+                     else if (f7 inside {7'h11, 7'h13, 7'h31, 7'h33} && i[11:7] == 0) begin u.op = 6'(S_HFENCE); r1 = 1; r2 = 1; end else bad = 1;
           endcase
-          3'b100: begin                                                              // may-be operations write zero
+          3'b100: if (!i[31]) begin                                                  // hypervisor loads and stores
+            r1 = 1; r2 = i[25]; rd = !i[25]; u.msize = i[27:26]; u.op = i[25] ? 6'(S_HSV) : 6'(S_HLV);
+            bad = i[31:28] != 4'b0110 || (i[25] ? i[11:7] != 0 : !(i[24:20] == 0 || (i[24:20] == 5'd1 && i[27:26] != 2'd3) || (i[24:20] == 5'd3 && i[27:26] inside {2'd1, 2'd2})));
+          end else begin                                                             // may-be operations write zero
             u.fu = FU_ALU; u.op = 6'(A_ADD); u.useimm = 1; rd = 1; bad = !i[31] || i[29:28] != 0 || !(i[25] || i[25:22] == 4'b0111); end
           default: begin r1 = !f3[2]; rd = 1;
             u.op = (f3[1:0] == 1) ? 6'(S_CSRRW) : (f3[1:0] == 2) ? 6'(S_CSRRS) : 6'(S_CSRRC); end
@@ -167,7 +171,7 @@ module decoder import ooo_pkg::*; (
       default: bad = 1;
     endcase
     if (bad || ill || f.flt) begin
-      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? (f.fpf ? 4'd12 : 4'd1) : 4'd2; r1 = 0; r2 = 0; r3 = 0; rd = 0;
+      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? (f.fpf ? 5'd12 : 5'd1) : 5'd2; r1 = 0; r2 = 0; r3 = 0; rd = 0;
       u.imm = f.flt ? {30'b0, f.fhi, 1'b0} : f.rvc ? {16'b0, f.instr[15:0]} : f.instr;     // the encoding, for tval
     end
     u.first = 1; u.last = 1;

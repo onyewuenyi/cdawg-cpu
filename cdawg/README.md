@@ -9,7 +9,7 @@ core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm (counters read zero), Zifencei, Sstc,
 Zabha, Zawrs, Zimop, Zcmop, Zicbom, Zicboz, Zicbop,
 V (128-bit registers, 64-bit elements), Zvfh, Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/b, Zvksed, Zvksh,
-M/S/U modes, Sv39/Sv48/Sv57, Svade, Svadu, Svpbmt, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
+M/S/U modes, the hypervisor extension (H, with the Sh\* pieces RVA23 asks for), Sv39/Sv48/Sv57 and their x4 forms, Svade, Svadu, Svpbmt, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
 
 ## Pipeline
 
@@ -26,7 +26,7 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svadu, Svpbmt, Svinval, Svnapot, Svvptc, 16 
 | Vector | renamed and out of order: 128 physical registers of 128 bits, 2 pipes, a register group split into 128-bit pieces at decode. Both pipes: integer and logic (2 cycles). One: floating point (32- and 64-bit). The other: permutes (2), multiply, reductions and crypto (4). 16-byte loads and stores use the scalar memory ports |
 | Vector, uncommon | strided, indexed, segment and fault-only-first memory; divide and square root; 16-bit, widening, narrowing and reducing floating point; fixed point: one at a time at the head of the reorder buffer, one element per cycle |
 | Memory | speculative loads with violation detection and a wait predictor, store forwarding |
-| Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker |
+| Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
 | L1D | 32 KiB 8-way, 16 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
 
@@ -70,6 +70,8 @@ taken from the RTL, so those are covered only by the architecture tests.
 - Linux has not been booted.
 - Pages that Svpbmt marks as uncached are read and written one access at a time, from the head of the reorder buffer. Atomics,
   cbo.zero and misaligned accesses to them fault. Prefetch instructions and the Zawrs waits do nothing.
+- Hypervisor: no guest external interrupts (GEILEN is 0). HLV, HLVX and HSV run one at a time at the head of the reorder buffer.
+  HFENCE.GVMA empties the TLBs. A guest TLB miss takes 15 (Sv39) to 35 (Sv57) page-table reads, as the walker keeps no partial translations.
 - Not yet connected to Wally's uncore; the harness models memory and devices.
 
 ## Roadmap

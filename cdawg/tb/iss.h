@@ -20,23 +20,32 @@ struct Iss {
   u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
   void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
   // virtual accesses: the model walks the page tables itself; permissions are left to the architecture tests
-  u64 satp = 0; int prv = 3, dprv = 3;
-  u64 tr(u64 va, int p) const {
-    if (p == 3 || !(satp >> 63)) return va;
-    u64 base = (satp & ((1ull << 44) - 1)) << 12;
-    for (int l = 2 + (int)(satp >> 60 & 3); l >= 0; l--) {
-      u64 e = rd(base + (va >> (12 + 9 * l) & 511) * 8, 8), pp = (e >> 10 & ((1ull << 44) - 1)) << 12;
+  u64 satp = 0, vsatp = 0, hgatp = 0; int prv = 3, dprv = 3; bool virt = false, dvirt = false;
+  // one stage; for the second one top is 2: its root table is four pages long
+  u64 walk(u64 atp, u64 va, bool g) const {
+    if (!(atp >> 63)) return va;
+    int top = 2 + (int)(atp >> 60 & 3); u64 base = (atp & ((1ull << 44) - 1)) << 12;
+    for (int l = top; l >= 0; l--) {
+      u64 pa = base + (va >> (12 + 9 * l) & (g && l == top ? 2047 : 511)) * 8; if (!g && virt2) pa = walk(hgatp, pa, true);
+      u64 e = rd(pa, 8), pp = (e >> 10 & ((1ull << 44) - 1)) << 12;
       if (!(e & 1)) return ~0ull;
       if (e & 10) { u64 m = (1ull << (12 + 9 * l + (e >> 63 ? 4 : 0))) - 1; return (pp & ~m) | (va & m); }
       base = pp;
     }
     return ~0ull;
   }
+  mutable bool virt2 = false;
+  u64 trv(u64 va, int p, bool v) const {
+    if (p == 3) return va;
+    virt2 = v; u64 a = walk(v ? vsatp : satp, va, false);
+    return v && a != ~0ull ? walk(hgatp, a, true) : a;
+  }
+  u64 tr(u64 va, int p) const { return trv(va, p, dvirt); }
   bool vin(u64 a, int n) const { return in(tr(a, dprv), 1) && in(tr(a + n - 1, dprv), 1); }
   u64 vrd(u64 a, int n, int p) const { if ((a & 4095) + n <= 4096) return rd(tr(a, p), n);
     u64 v = 0; for (int k = 0; k < n; k++) v |= rd(tr(a + k, p), 1) << 8 * k; return v; }
   void vwr(u64 a, u64 v, int n) { if ((a & 4095) + n <= 4096) wr(tr(a, dprv), v, n); else for (int k = 0; k < n; k++) wr(tr(a + k, dprv), v >> 8 * k, 1); }
-  u32 fetch16(u64 a) const { return (u32)rd(tr(a, prv), 2); }
+  u32 fetch16(u64 a) const { return (u32)rd(trv(a, prv, virt), 2); }
   static u64 sx(u64 v, int b) { return (u64)((s64)(v << (64 - b)) >> (64 - b)); }
   static u32 b(u32 i, int hi, int lo) { return (i >> lo) & ((1u << (hi - lo + 1)) - 1); }
 
@@ -200,7 +209,8 @@ struct Iss {
           u32 n = i >> 20, src = b(i, 19, 15); u64 v = f3 & 4 ? src : a, cur = n == 1 ? fflags : n == 2 ? (u64)frm : (u64)frm << 5 | fflags;
           u64 nv = (f3 & 3) == 1 ? v : (f3 & 3) == 2 ? cur | v : cur & ~v; r = cur;
           if (n == 1) fflags = nv & 31; else if (n == 2) frm = nv & 7; else { fflags = nv & 31; frm = nv >> 5 & 7; }
-        } else if (f3 == 4) r = 0;                                      // may-be operations
+        } else if (f3 == 4 && !(i >> 31)) { if (f7 & 1) w = false; else { r = hv; o.ext = true; } }     // hypervisor loads and stores: from the RTL
+        else if (f3 == 4) r = 0;                                      // may-be operations
         else if (f3) { r = hv; o.ext = true; } else w = false; break;
       default: w = false;
     }

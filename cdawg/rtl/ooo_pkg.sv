@@ -89,16 +89,26 @@ package ooo_pkg;
 
   // address translation
   typedef struct packed {
-    logic v; logic [1:0] flt;              // flt: 1 the walk ended in a page fault, 2 in an access fault
-    logic [44:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nc, nap, d, a, g, u, x, w, r;
+    logic v, flt;                          // flt: the walk ended in a fault
+    logic [46:0] vpn; logic [43:0] ppn; logic [2:0] lvl; logic nap, nc, d, a, g, u, x, w, r;
     logic [15:0] asid;
+    logic virt; logic [13:0] vmid; logic gr, gw, gx;     // a guest's entry, and what the second stage allows
+    logic frag;                            // only a part of the guest's own page
   } tlbe_t;
   // invalidate: everything, one page, one address space, or both
-  typedef struct packed {logic v, va_v; logic [44:0] vpn; logic as_v; logic [15:0] asid;} tlbf_t;
-  typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode; logic [15:0] asid; logic pbmte, adue;} vctx_t;   // mode: Sv39, Sv48, Sv57
-  function automatic logic [44:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
-    // spelled out: computing it with a subtraction puts a 45-bit carry chain in every TLB lookup
-    return nap ? 45'hf : {9'b0, {9{lvl > 3'd3}}, {9{lvl > 3'd2}}, {9{lvl > 3'd1}}, {9{lvl > 3'd0}}};
+  typedef struct packed {logic v, va_v; logic [46:0] vpn; logic as_v; logic [15:0] asid;} tlbf_t;
+  // the context of an access.  v: made by, or for, a guest; vs and gs: which stages translate.  The mode is Sv39, Sv48 or Sv57.
+  typedef struct packed {
+    logic on, v, vs, gs; logic [1:0] prv; logic sum, mxr, gmxr; logic [1:0] mode, gmode; logic [15:0] asid; logic [13:0] vmid;
+    logic pbmte, adue, gpbmte, gadue; logic [43:0] root, groot;
+  } vctx_t;
+  function automatic logic va_ok(input logic [63:0] a, input vctx_t c);       // canonical; or a guest physical address that fits
+    if (c.vs) return c.mode == 2'd0 ? (&a[63:38] || !(|a[63:38])) : c.mode == 2'd1 ? (&a[63:47] || !(|a[63:47])) : (&a[63:56] || !(|a[63:56]));
+    return c.gmode == 2'd0 ? a[63:41] == 0 : c.gmode == 2'd1 ? a[63:50] == 0 : a[63:59] == 0;
+  endfunction
+  function automatic logic [46:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
+    // spelled out: computing it with a subtraction puts a 47-bit carry chain in every TLB lookup
+    return nap ? 47'hf : {11'b0, {9{lvl > 3'd3}}, {9{lvl > 3'd2}}, {9{lvl > 3'd1}}, {9{lvl > 3'd0}}};
   endfunction
 
   // physical memory protection: 16 entries with 64-byte grain, so one check covers any access within a cache line
@@ -130,7 +140,8 @@ package ooo_pkg;
                             M_CLMUL, M_CLMULH, M_CLMULR} mdop_t;
   typedef enum logic [4:0] {S_CSRRW, S_CSRRS, S_CSRRC, S_MRET, S_SRET, S_WFI, S_FENCE, S_FENCEI,
                             S_SFENCE, S_LR, S_SC, S_AMO, S_CBO,
-                            S_VEC, S_VLD, S_VST} sysop_t;     // vector instruction; its element loads and stores
+                            S_VEC, S_VLD, S_VST,             // vector instruction; its element loads and stores
+                            S_HFENCE, S_HLV, S_HSV} sysop_t;
 
   // instruction leaving the front end
   typedef struct packed {
@@ -181,7 +192,7 @@ package ooo_pkg;
     logic         muns;
     logic         fbox;        // NaN-box a narrow load
     logic         exc;
-    logic [3:0]   cause;
+    logic [4:0]   cause;
   } uop_t;
 
   // control-flow redirect to the front end

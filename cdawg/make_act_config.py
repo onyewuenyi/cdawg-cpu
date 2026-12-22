@@ -8,7 +8,8 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 src, dst = here.parent / "config/rv64gc/act", here / "act"
 MISSING = "Zbkb Zbkx Zknh Zknd Zkne".split()
-ADDED = {"Zabha": "1.0.0", "Zawrs": "1.0.0", "Zimop": "1.0.0", "Zcmop": "1.0.0"}      # beyond Wally's
+ADDED = {"Zabha": "1.0.0", "Zawrs": "1.0.0", "Zimop": "1.0.0", "Zcmop": "1.0.0", "H": "1.0.0",
+         "Shcounterenw": "1.0.0", "Shgatpa": "1.0.0", "Shtvala": "1.0.0", "Shvsatpa": "1.0.0", "Shvstvala": "1.0.0", "Shvstvecd": "1.0.0"}      # beyond Wally's
 PARAMS = []
 dst.mkdir(exist_ok=True)
 y = (src / "cvw-rv64gc.yaml").read_text()
@@ -51,6 +52,29 @@ y = y.replace("MSTATUS_VS_LEGAL_VALUES: [0]", """MSTATUS_VS_LEGAL_VALUES: [0, 1,
   VSSTATUS_VS_EXISTS: false
   MUTABLE_MISA_V: false
   IMPRECISE_VECTOR_TRAP_SETTABLE: false""")
+# hypervisor: Sv39x4, Sv48x4 and Sv57x4, 14-bit VMID, no guest external interrupts, xtinst zero except for guest page-table accesses
+y = y.replace("VSSTATUS_VS_EXISTS: false", "VSSTATUS_VS_EXISTS: true")
+VST = "ILLEGAL_INSTRUCTION VIRTUAL_INSTRUCTION".split()
+VSV = "BREAKPOINT INSTRUCTION_ACCESS_FAULT INSTRUCTION_MISALIGNED INSTRUCTION_PAGE_FAULT LOAD_ACCESS_FAULT LOAD_MISALIGNED LOAD_PAGE_FAULT STORE_AMO_ACCESS_FAULT STORE_AMO_MISALIGNED STORE_AMO_PAGE_FAULT".split()
+TIN = """BREAKPOINT FINAL_INSTRUCTION_GUEST_PAGE_FAULT FINAL_LOAD_GUEST_PAGE_FAULT FINAL_STORE_AMO_GUEST_PAGE_FAULT INSTRUCTION_ADDRESS_MISALIGNED
+  LOAD_ACCESS_FAULT LOAD_ADDRESS_MISALIGNED LOAD_PAGE_FAULT MCALL SCALL STORE_AMO_ACCESS_FAULT STORE_AMO_ADDRESS_MISALIGNED STORE_AMO_PAGE_FAULT
+  UCALL VIRTUAL_INSTRUCTION VSCALL""".split()
+hyp = ["MUTABLE_MISA_H: false", "VSXLEN: [64]", "VUXLEN: [64]", "VMID_WIDTH: 14", "VS_MODE_ENDIANNESS: little", "VU_MODE_ENDIANNESS: little",
+       "GSTAGE_MODE_BARE: true", "VSSTAGE_MODE_BARE: true", "VSTVEC_MODES: [0, 1]", "IGNORE_INVALID_VSATP_MODE_WRITES_WHEN_V_EQ_ZERO: true",
+       "NUM_EXTERNAL_GUEST_INTERRUPTS: 0", "REPORT_GPA_IN_HTVAL_ON_GUEST_PAGE_FAULT: true", "REPORT_GPA_IN_TVAL_ON_INSTRUCTION_GUEST_PAGE_FAULT: true",
+       "REPORT_GPA_IN_TVAL_ON_INTERMEDIATE_GUEST_PAGE_FAULT: true", "REPORT_GPA_IN_TVAL_ON_LOAD_GUEST_PAGE_FAULT: true",
+       "REPORT_GPA_IN_TVAL_ON_STORE_AMO_GUEST_PAGE_FAULT: true", "TRAP_ON_ECALL_FROM_VS: true", "HCOUNTENABLE_EN: [" + ", ".join(["true"] * 32) + "]"]
+hyp += [f"REPORT_ENCODING_IN_VSTVAL_ON_{e}: true" for e in VST] + [f"REPORT_VA_IN_VSTVAL_ON_{e}: true" for e in VSV]
+hyp += [f"SV{n}{k}_TRANSLATION: true" for n in (39, 48, 57) for k in ("_VSMODE", "X4")] + [f'TINST_VALUE_ON_{e}: "always zero"' for e in TIN]
+y = y.rstrip("\n") + "\n  # H params\n" + "".join(f"  {h}\n" for h in hyp)
+def deleg(y, name, on):
+    def f(m):
+        v = re.findall(r"true|false", m[2])
+        for b in on: v[b] = "true"
+        return m[1] + "[" + ", ".join(v) + "]"
+    y, n = re.subn(rf"(  {name}:\s*)\[([^\]]*)\]", f, y); assert n == 1, name
+    return y
+y = deleg(deleg(y, "MEDELEG_DELEGATABLE", (10, 20, 21, 22, 23)), "MIDELEG_DELEGATABLE", (2, 6, 10))
 for p in PARAMS:
     y = re.sub(rf"^  {p}: .*\n", "", y, flags=re.M)
 if "Sv39" in MISSING:
@@ -70,6 +94,14 @@ for e in MISSING:
 s, n = re.subn(r'"support_level": "Disabled"', '"support_level": "Full"', s); assert n == 1
 for e in ADDED:
     s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )false', r"\1true", s); assert n == 1, e
+# hypervisor
+for k, v in (('"value": "0x0000_0000_0000_b3FE"', '"value": "0x0000_0000_00F0_b7FE"'), ('"geilen": 63', '"geilen": 0')):
+    assert s.count(k) == 1, k
+    s = s.replace(k, v)
+s, n = re.subn(r'("hcounteren_writable_bits": \{\s*"len": 32,\s*"value": )"0x0"', r'\1"0xFFFF_FFFF"', s); assert n == 1
+s, n = re.subn(r'("(?:virtual_instruction|(?:load|samo|fetch)_guest_page_fault)": )false', r"\1true", s); assert n == 4
+s, n = re.subn(r'("vstvec": \{[^{}]*"direct": \{\s*"supported": )false([^{}]*\},\s*"vectored": \{\s*"supported": )false', r"\1true\2true", s); assert n == 1
+s = re.sub(r'("transformed_instruction": \{)([^}]*)', lambda m: m[1] + m[2].replace("true", "false"), s)
 s = re.sub(r'("[ns]to": \{\s*"is_nop": )false', r"\1true", s)
 # pages marked uncached: no atomics or cbo.zero, and misaligned accesses fault
 unc = """{ "Some": { "coherent": true, "executable": true, "readable": true, "writable": true,

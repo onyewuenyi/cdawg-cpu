@@ -65,14 +65,14 @@ module frontend import ooo_pkg::*; (
   logic            ihit;
   logic [2:0]      iway;
   logic [255:0]    iblk, iblk2;
-  logic            t_hit, t_pf, t_af;
+  logic            t_hit, t_pf;
   logic [63:0]     f2_pa;
   tlb #(.N(32), .NP(1)) itlb(.clk, .rst, .flush(tlb_flush), .flush_flt(tlb_fflt), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(f2_v), .va(f2_pc),
-    .acc(2'd2), .hit(t_hit), .pf(t_pf), .af(t_af), .pa(f2_pa), .nc());
+    .acc(2'd2), .hit(t_hit), .pf(t_pf), .pa(f2_pa), .nc());
   assign ic_wait = f2_v && !ihit;
   assign walk_v = f2_v && !t_hit; assign walk_va = f2_pc;
   wire             f2_fpf = t_hit && t_pf;
-  wire             f2_flt = t_hit && (t_pf || t_af || !is_ram(f2_pa) || !pmp_ok(f2_pa, ctx.prv, 2'd2, pmpcfg, pmpaddr));
+  wire             f2_flt = t_hit && (t_pf || !is_ram(f2_pa) || !pmp_ok(f2_pa, ctx.prv, 2'd2, pmpcfg, pmpaddr));
   always_comb begin
     ihit = 0; iway = 0;
     for (int w = 0; w < IW; w++)
