@@ -31,6 +31,7 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Mi
     ./run_tests.sh [suite ...]   # riscv-arch-test, all suites
     ./run_random.sh SEED COUNT LATENCY
     bench/run_mem.sh             # memory kernels, prefetchers on and off
+    bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan
     build/Vcdawg_top [+stats] [+trace=N] [+lat=N] [+nopf] [+nocheck] prog.elf
 
 To rebuild the architecture tests after changing the ISA, edit `MISSING` in `make_act_config.py`, run it, then in
@@ -44,9 +45,10 @@ taken from the RTL, so those are covered only by the architecture tests.
 ## Known limits
 
 - **No clock estimate.** Everything measured is per clock. Yosys has been used only for relative logic depth (levels of 6-input
-  LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, 48-entry 3-port scheduler 44.
+  LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, one 32-entry scheduler queue 20.
   The load cycle does translation, tag match, store-queue search and data selection together, so it is certainly longer. Several paths are written for clarity, not frequency: next-fetch
   selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
+- Tight loops lose up to 25% when they straddle a 32-byte boundary, because one block is fetched per cycle.
 - Linux has not been booted.
 - No Svadu or Svpbmt.
 - Not yet connected to Wally's uncore; the harness models memory and devices.

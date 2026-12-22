@@ -136,6 +136,8 @@ module frontend import ooo_pkg::*; (
   logic [3:0]      cut_ofs;
   btype_t          cut_bt;
   logic [63:0]     cut_tgt;
+  logic            it_v;
+  logic [47:0]     it_t;
   always_comb begin
     cut_v = 0; cut_ofs = 4'd15; cut_bt = BT_COND; cut_tgt = '0;
     for (int s = 0; s < NS; s++) begin
@@ -144,7 +146,7 @@ module frontend import ooo_pkg::*; (
       if (b.v && b.tag == f2_pc[5+BSET +: BTAG] && b.ofs >= f2_pc[4:1] && (b.bt != BT_COND || tpred[s])
           && (!cut_v || b.ofs < cut_ofs)) begin
         cut_v = 1; cut_ofs = b.ofs; cut_bt = b.bt;
-        cut_tgt = (b.bt == BT_RET) ? ras[rasp] : {{16{b.tgt[47]}}, b.tgt};
+        cut_tgt = (b.bt == BT_RET) ? ras[rasp] : (it_v && (b.bt == BT_IND || b.bt == BT_ICALL)) ? {{16{it_t[47]}}, it_t} : {{16{b.tgt[47]}}, b.tgt};
       end
     end
   end
@@ -189,6 +191,9 @@ module frontend import ooo_pkg::*; (
   end
   tage_mp tage(.clk, .rst, .rpc({npc[63:5], 5'b0}), .rhist(nhist), .pred(tpred),
                .uv(u_v && u_found && u.bt == BT_COND), .upc({u.epc[63:5], 5'b0}), .uhist, .uslot, .utaken(u.taken), .umisp(u.misp));
+
+  ittage ittage(.clk, .rst, .pc({npc[63:5], 5'b0}), .hist(nhist), .hit(it_v), .tgt(it_t),
+                .uv(u_v && (u.bt == BT_IND || u.bt == BT_ICALL)), .umisp(u.misp), .upc({u.epc[63:5], 5'b0}), .uhist, .utgt(u.tgt[47:0]));
 
   always_ff @(posedge clk) begin
     f2_v    <= !rst;

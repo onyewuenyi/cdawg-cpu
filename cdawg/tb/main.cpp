@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     std::fill(ram.begin(), ram.end(), 0); Elf e;
     if (!load_elf(fn.c_str(), ram, e)) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
     iss.ram = ram; iss.reset(e.entry);
-    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0;
+    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
     u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0, ier = 0; Plic plic; bool resync = false; int res = -1; string why;
     t.nopf = nopf; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
@@ -89,6 +89,7 @@ int main(int argc, char** argv) {
       if (t.io_v && t.io_we) { u64 a = t.io_addr, d = t.io_wd;
         if (a == 0x10000000) { putchar((int)(d & 255)); }
         else if (a == 0x10000001) ier = (u32)d & 15; else if (a >= 0xc000000 && a < 0x10000000) plic.write((u32)(a - 0xc000000), (u32)d);
+        else if (a == 0x10000007) win = (u32)d;          // UART scratch register: 1 starts the measured part, 2 ends it
         else if (a == 0x2000000) msip = (u32)d;
         else if (a >= 0x2004000 && a < 0x2004008) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtimecmp = (mtimecmp & ~m) | (d << s & m); }
         else if (a >= 0x200bff8 && a < 0x200c000) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtime = (mtime & ~m) | (d << s & m); } }
@@ -96,8 +97,10 @@ int main(int argc, char** argv) {
         u64 d = t.st_data;
         if (t.st_size == 3 && d >> 48 == 0x0101) putchar((int)(d & 255));
         else if (d & 1) { res = (d & 0xffffffff) == 1 ? 0 : 1; if (res) why = "tohost = " + std::to_string(d & 0xffffffff); } }
+      if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); disp = 0; cyc0 = cyc; inst0 = inst; win = 0; }
+      if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += t.ev >> k & 1;
-      disp += t.td_n; td[t.td_why] += 6 - t.td_n;
+      disp += t.td_n; td[t.td_why] += 6 - t.td_n; }
       for (int k = 0; k < 8; k++) if (t.tr_v >> k & 1) {
         u64 pc, wd; memcpy(&pc, (u32*)&t.tr_pc + 2 * k, 8); memcpy(&wd, (u32*)&t.tr_wd + 2 * k, 8);
         u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 6 * k & 63); bool rdv = t.tr_rdv >> k & 1;
@@ -125,7 +128,7 @@ int main(int argc, char** argv) {
     if (stats) {                             // where every dispatch slot went; the shares add up to 100%
       static const char* W[12] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB full", "integer scheduler", "memory scheduler",
         "store-data scheduler", "FP scheduler", "load queue", "store queue", "registers/checkpoints"};
-      double n = 6.0 * cyc; printf("  -- dispatch slots, %% of %llu cycles x 6\n  %-22s %6.1f\n  %-22s %6.1f\n", cyc, "committed", 100 * inst / n, "wrong path", 100 * (double)(s64)(disp - inst) / n);
+      u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = 6.0 * wc; printf("  -- dispatch slots, %% of %llu cycles x 6\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, "committed", 100 * wi / n, "wrong path", 100 * (double)(s64)(disp - wi) / n);
       for (int k = 1; k < 12; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n); }
     fflush(stdout);
   }

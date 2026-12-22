@@ -60,14 +60,19 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 
 ## What the measurements say
 
-Dispatch slots on CoreMark (`+stats`): 41% commit; 22% are lost to a full memory scheduler, 13% to mispredicted paths and the
-refill after them, 12% to fetch bandwidth, 6% to a full integer scheduler, 3% to a full ROB, 2% to the instruction cache. This
-is one small benchmark, so check others before sizing anything by it.
+Dispatch slots lost, from `+stats` on CoreMark and the kernels in `bench/kernels.c`:
 
-- Waking a load's dependents before the hit is confirmed: 182,797 to 163,707 cycles with the queue unchanged at 48 entries.
-- Memory scheduler of 32 / 48 / 64 / 96 entries: 167,811 / 163,707 / 158,919 / 153,327 cycles. Not enlarged: the scheduler is
-  already one of the deepest blocks, so it should be split per port first.
-- Wider decode is not justified until those losses are smaller.
+- Branchy code (sort, tree search, interpreter, string scan) loses about half its slots to mispredicted paths and the refill
+  after them, and 20 to 40% to fetch bandwidth. The instruction cache costs almost nothing in any of them.
+- Floating-point loops wait on a full ROB; CoreMark waits on its schedulers.
+
+What each change bought:
+
+- Waking a load's dependents before the hit is confirmed: CoreMark 182,797 to 163,707 cycles.
+- One queue per port, 24 entries for integer and 32 for memory: 159,412 cycles, and select logic 21 levels deep instead of 44.
+- Predicting indirect jumps from the path taken: interpreter 350,919 to 91,639 cycles.
+- Direction tables of 512 / 1,024 / 2,048 entries: string scan 261,625 / 238,987 / 219,147 cycles, little change elsewhere.
+  1,024 is used.
 
 ## Order of work
 
