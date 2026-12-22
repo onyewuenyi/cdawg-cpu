@@ -15,6 +15,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   input  logic [NLD-1:0]          sp_v, sp_bad,          // sp_bad: the load woken for in the previous cycle has no data
   input  preg_t [NLD-1:0]         sp_p, sp_bp,
   input  logic [NP-1:0]           port_ok,
+  input  logic                    hold = 0,              // the unit that sums vector elements is full
   output logic [NP-1:0]           iss_v,
   output uop_t [NP-1:0]           iss
 );
@@ -27,6 +28,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   endfunction
   logic [N-1:0] older [N];                 // older[i][j]: j entered before i
   logic [NP-1:0] ports [N];
+  logic [N-1:0] hr;                        // needs that unit
   logic [N-1:0] sel [NP];
   logic [N-1:0] bad;
   logic [$clog2(N):0] cnt;
@@ -42,7 +44,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
     logic [N-1:0] c, taken;
     taken = '0;
     for (int p = 0; p < NP; p++) begin
-      for (int i = 0; i < N; i++) c[i] = v[i] && &r[i] && ports[i][p] && !taken[i] && port_ok[p];
+      for (int i = 0; i < N; i++) c[i] = v[i] && &r[i] && ports[i][p] && !taken[i] && port_ok[p] && !(hold && hr[i]);
       iss_v[p] = |c; iss[p] = '0; sel[p] = '0;
       if (|c)
         for (int i = 0; i < N; i++)
@@ -77,6 +79,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
             if (free[i]) begin
               for (int k = 0; k < NS; k++) t[i][k] <= src(enq[e], k);
               q[i] <= enq[e]; r[i] <= enq_r[e][NS-1:0]; ports[i] <= enq_ports[e];
+              hr[i] <= enq[e].fu == FU_V && enq[e].op == 6'(VO_FRED);
               older[i] <= nv;
               for (int j = 0; j < N; j++) if (j != i) older[j][i] <= 0;
               nv[i] = 1; free[i] = 0;

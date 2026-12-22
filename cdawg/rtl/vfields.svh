@@ -1,5 +1,5 @@
 // vfields.svh - fields, classes and legality of a vector instruction, included wherever one is looked at.
-// The including module declares i, x1, x2, vt, vill, vl, vstart, von, fon and frm.
+// The including module declares i, x1, x2, vt, vill, vl, vstart, von, fon, don and frm.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
   localparam bit FULLV = 1;                  // the whole V extension, which adds 64-bit high multiplies to Zve64
   // ---- fields
@@ -59,6 +59,7 @@
   wire onesrc = ext | bb1 | fcv | fun1;                                  // vs1 selects the operation
   wire fpu    = opf && !(sl1u | sl1d | merge | un0);               // elements go through the floating-point pipes
   wire mvnr   = isop && vi && f6 == 6'h27;
+  wire dot4   = don && opm && f6 inside {6'h28, 6'h2a, 6'h2c, 6'h2e};       // Zvdot4a8i (draft 0.1): vdot4au, vdot4asu, vdot4a, vdot4aus
   wire isdiv  = opm && f6[5:2] == 4'b1000;
   wire maskd  = cmp | cmask | mlog | msbf | msof | msif;           // the destination is a mask
   wire masks  = mlog | msbf | msof | msif | iota | cpop | first;   // vs2 is a mask
@@ -128,8 +129,8 @@
         3'd4: ok &= f6 inside {6'h00, 6'h01, 6'h14, 6'h15, 6'h35, [6'h02:6'h07], [6'h09:6'h0c], 6'h0e, 6'h0f, [6'h10:6'h13], [6'h17:6'h23], 6'h25, [6'h27:6'h2f]};
         3'd3: ok &= f6 inside {6'h00, 6'h14, 6'h15, 6'h35, 6'h03, [6'h09:6'h0c], 6'h0e, 6'h0f, 6'h10, 6'h11, [6'h17:6'h19], [6'h1c:6'h21], 6'h25, [6'h27:6'h2f]};
         3'd2: ok &= (f6 inside {6'h0c, 6'h0d} && sew == 3) || (bb1 && vs1[2:0] inside {3'd0, 3'd1, 3'd2, 3'd4, 3'd5, 3'd6}) || f6 inside {[6'h00:6'h0b], [6'h17:6'h27], 6'h29, 6'h2b, 6'h2d, 6'h2f, [6'h30:6'h38], [6'h3a:6'h3d], 6'h3f}
-                    || mvxs || cpop || first || (ext && xk != 0 && vs1[4:3] == 0) || msbf || msof || msif || iota || (vid && vs2 == 0);
-        3'd6: ok &= (f6 inside {6'h0c, 6'h0d} && sew == 3) || f6 inside {[6'h08:6'h0b], 6'h0e, 6'h0f, [6'h20:6'h27], 6'h29, 6'h2b, 6'h2d, 6'h2f, [6'h30:6'h38], [6'h3a:6'h3f]} || (mvsx && vs2 == 0);
+                    || mvxs || cpop || first || (ext && xk != 0 && vs1[4:3] == 0) || msbf || msof || msif || iota || (vid && vs2 == 0) || (dot4 && f6 != 6'h2e);
+        3'd6: ok &= (f6 inside {6'h0c, 6'h0d} && sew == 3) || f6 inside {[6'h08:6'h0b], 6'h0e, 6'h0f, [6'h20:6'h27], 6'h29, 6'h2b, 6'h2d, 6'h2f, [6'h30:6'h38], [6'h3a:6'h3f]} || (mvsx && vs2 == 0) || dot4;
         3'd1: ok &= f6 inside {[6'h00:6'h0a], 6'h18, 6'h19, 6'h1b, 6'h1c, 6'h20, 6'h24, [6'h28:6'h34], 6'h36, 6'h38, [6'h3c:6'h3f]} || mvxs
                     || (fcv && vs1 inside {[5'd0:5'd3], 5'd6, 5'd7, [5'd8:5'd12], 5'd14, 5'd15, [5'd16:5'd23]}) || (fun1 && vs1 inside {5'd0, 5'd4, 5'd5, 5'd16});
         3'd5: ok &= f6 inside {6'h00, 6'h02, 6'h04, 6'h06, [6'h08:6'h0a], 6'h0e, 6'h0f, [6'h17:6'h19], [6'h1b:6'h1d], 6'h1f, 6'h20, 6'h21, 6'h24,
@@ -142,6 +143,7 @@
         if (f6 == 6'h23 || (fvv && f6 == 6'h35)) ok = 0;
       end
       if ((widen | redw | narrow | fcn) && sew == 3) ok = 0;
+      if (dot4 && sew != 2) ok = 0;
       if (opi && f6 == 6'h35 && sew == 3) ok = 0;
       if (opi && f6 inside {6'h10, 6'h12}) ok &= !vm;
       if (merge && vm) ok &= vs2 == 0;

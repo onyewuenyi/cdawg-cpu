@@ -37,7 +37,18 @@ typedef float T; typedef float S;
 #endif
 static T w[R][C] A, x[TOK][C] A; static S y[TOK][R] A;
 static void init(void) { for (int i = 0; i < R; i++) for (int j = 0; j < C; j++) w[i][j] = (i + j & 7) - 3; for (int i = 0; i < TOK; i++) for (int j = 0; j < C; j++) x[i][j] = (i ^ j) & 3; }
+#ifdef DOT                                        // vdot4a.vv (Zvdot4a8i, draft): each 32-bit lane adds four products of bytes
+static NI S dot(const T *p, const T *q, int n) {
+  int t; long vl;
+  __asm__ volatile("vsetvli %0, zero, e32, m4, ta, ma; vmv.v.i v8, 0" : "=r"(vl) : : "v8", "v9", "v10", "v11");
+  for (n /= 4; n > 0; n -= vl, p += 4 * vl, q += 4 * vl)
+    __asm__ volatile("vsetvli %0, %1, e32, m4, tu, ma; vle32.v v16, (%2); vle32.v v20, (%3); .insn r 0x57, 2, 0x59, x8, x20, x16"
+                     : "=&r"(vl) : "r"((long)n), "r"(p), "r"(q) : "memory", "v8", "v9", "v10", "v11", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23");
+  __asm__ volatile("vsetvli %1, zero, e32, m4, ta, ma; vmv.s.x v4, zero; vredsum.vs v4, v8, v4; vmv.x.s %0, v4" : "=r"(t), "=&r"(vl) : : "v4");
+  return t; }
+#else
 static NI S dot(const T *p, const T *q, int n) { S t = 0; for (int i = 0; i < n; i++) t += (S)p[i] * (S)q[i]; return t; }
+#endif
 static NI void run(void) { for (int t = 0; t < TOK; t++) for (int i = 0; i < R; i++) y[t][i] = dot(w[i], x[t], C); }
 static u64 check(void) { u64 s = 0; for (int t = 0; t < TOK; t++) for (int i = 0; i < R; i++) s = s * 31 + (u32)(int)y[t][i]; return s; }
 #elif K == 4
@@ -96,6 +107,26 @@ static NI void run(void) {
       while (h[s].len && (h[s].key != k || h[s].len != len)) s = (s + 1) & (4 * V - 1);
       if (h[s].len) { out[nout++] = h[s].tok; p += len; break; } } } }
 static u64 check(void) { u64 s = nout; for (int i = 0; i < nout; i++) s = s * 31 + out[i]; return s; }
+#elif K == 9
+#define NAME "prefill, fp32, four tokens at once"  // how matrix libraries do it: every step feeds many separate sums
+#define R 64
+#define C 256
+#define TOK 16
+static float w[C][R] A, x[TOK][C] A, y[TOK][R] A;
+static void init(void) { for (int j = 0; j < C; j++) for (int i = 0; i < R; i++) w[j][i] = (i + j & 7) - 3; for (int i = 0; i < TOK; i++) for (int j = 0; j < C; j++) x[i][j] = (i ^ j) & 3; }
+#ifdef __riscv_vector
+#include <riscv_vector.h>
+static NI void run(void) {
+  long vl = __riscv_vsetvl_e32m2(8);
+  for (int t = 0; t < TOK; t += 4) for (int i = 0; i < R; i += vl) {
+    vfloat32m2_t a = __riscv_vfmv_v_f_f32m2(0, vl), b = a, c = a, d = a;
+    for (int j = 0; j < C; j++) { vfloat32m2_t v = __riscv_vle32_v_f32m2(&w[j][i], vl);
+      a = __riscv_vfmacc_vf_f32m2(a, x[t][j], v, vl); b = __riscv_vfmacc_vf_f32m2(b, x[t + 1][j], v, vl); c = __riscv_vfmacc_vf_f32m2(c, x[t + 2][j], v, vl); d = __riscv_vfmacc_vf_f32m2(d, x[t + 3][j], v, vl); }
+    __riscv_vse32_v_f32m2(&y[t][i], a, vl); __riscv_vse32_v_f32m2(&y[t + 1][i], b, vl); __riscv_vse32_v_f32m2(&y[t + 2][i], c, vl); __riscv_vse32_v_f32m2(&y[t + 3][i], d, vl); } }
+#else
+static NI void run(void) { for (int t = 0; t < TOK; t++) for (int j = 0; j < C; j++) for (int i = 0; i < R; i++) y[t][i] += x[t][j] * w[j][i]; }
+#endif
+static u64 check(void) { u64 s = 0; for (int t = 0; t < TOK; t++) for (int i = 0; i < R; i++) s = s * 31 + (u32)(int)y[t][i]; return s; }
 #else
 #define NAME "graph search"                       // breadth first, 32,768 nodes of 32 bytes, 4 random edges each
 #define N 32768
@@ -107,6 +138,9 @@ static u64 check(void) { u64 s = tail; for (int i = 0; i < N; i++) s += (u64)n[i
 #endif
 int main(void) {
   u64 t0, t1, i0, i1; init();
+#ifdef DOT
+  __asm__ volatile("csrwi 0x7c0, 1");                     // allow the draft dot-product instructions
+#endif
   *(volatile char *)0x10000007 = 1;                       // the simulator's statistics cover only the timed part
   __asm__ volatile("fence; csrr %0, mcycle; csrr %1, minstret" : "=r"(t0), "=r"(i0)); run();
   __asm__ volatile("fence; csrr %0, mcycle; csrr %1, minstret" : "=r"(t1), "=r"(i1));

@@ -98,7 +98,10 @@ module lsu import ooo_pkg::*; (
   input  pmpcfg_t            pmpcfg,
   input  pmpaddr_t           pmpaddr,
   input  tlbf_t              tlb_flush,
-  input  logic               tlb_fill, walk_busy,
+  input  logic               tlb_fill,
+  input  logic [NDW-1:0]     wks_v, wks_ns,         // page walks under way, and their pages
+  input  logic [NDW-1:0][46:0] wks_vpn,
+  output logic [1:0]         walk_id,
   input  tlbe_t              tlb_e,
   output logic               walk_v,
   output xlen_t              walk_va,
@@ -148,6 +151,7 @@ module lsu import ooo_pkg::*; (
   logic [15:0]  sq_bm [NSQ];               // bytes written; none for a vector store with no active element
   logic [57:0]  sq_line2 [NSQ];
   logic         sq_px [NSQ], sq_tw [NSQ];  // crosses a page; waits for a translation
+  logic [2:0]   lq_wk [NLQ], sq_wk [NSQ];  // which page walk it waits for; 4: for any to be free
   robid_t       sq_rob [NSQ];
 
   // ---------------------------------------------------------------- L1D arrays
@@ -202,12 +206,13 @@ module lsu import ooo_pkg::*; (
       end
     end
   end
-  // a store whose translation was missing tries again when the walker is free
+  // a load or store whose translation was missing tries again when its walk has ended
+  function automatic logic walked(input logic [2:0] k); return k[2] ? !(&wks_v) : !(|(wks_v & NDW'(4'd1 << k[1:0]))); endfunction
   logic            srp_v;
   sqid_t           srp_i;
   always_comb begin
     srp_v = 0; srp_i = '0;
-    for (int k = NSQ-1; k >= 0; k--) if (sq_tw[SQL'(sq_head + sqid_t'(k))] && !walk_busy) begin srp_v = 1; srp_i = sq_head + sqid_t'(k); end
+    for (int k = NSQ-1; k >= 0; k--) if (sq_tw[SQL'(sq_head + sqid_t'(k))] && walked(sq_wk[SQL'(sq_head + sqid_t'(k))])) begin srp_v = 1; srp_i = sq_head + sqid_t'(k); end
   end
   assign ld_block = {srp_v, rp_v};
 
@@ -267,6 +272,7 @@ module lsu import ooo_pkg::*; (
   xlen_t [NLD-1:0]       m_pa, m_tval;
   logic                  s_tm, s_flt, s_pf, s_ok, s_px, ns_tm;
   logic  [57:0]          s_line2;
+  logic  [NLD:0][2:0]    tw;                   // the walk to wait for: loads, store
   xlen_t                 s_pa, s_tval;
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
@@ -306,11 +312,25 @@ module lsu import ooo_pkg::*; (
     end
     s_ok = sm1.v && !s_tm && !s_flt && !dead(sm1.rob);
     ns_tm = ns_v && !t_hit[2*NLD+2];
-    // one walk at a time: the atomic at the head first, then the store, then the loads
-    walk_v = 0; walk_va = '0; walk_ns = 0;
-    for (int p = NLD-1; p >= 0; p--) if (m_tm[p] && !dead(m1[p].rob)) begin walk_v = 1; walk_va = t_hit[p] ? t_va[NLD+p] : t_va[p]; end
-    if (s_tm && !dead(sm1.rob)) begin walk_v = 1; walk_va = t_hit[2*NLD] ? t_va[2*NLD+1] : t_va[2*NLD]; end
-    if (ns_tm && !ns_sent) begin walk_v = 1; walk_va = ns_addr; walk_ns = 1; end
+    // one new walk per cycle, unless the page is being walked already: the atomic at the head first, then the store, then the loads
+    walk_v = 0; walk_va = '0; walk_ns = 0; walk_id = '0;
+    for (int k = NDW-1; k >= 0; k--) if (!wks_v[k]) walk_id = 2'(k);
+    for (int p = NLD-1; p >= -1; p--) begin
+      logic tm; xlen_t a; int i;
+      i = p < 0 ? NLD : p;
+      tm = p < 0 ? s_tm && !dead(sm1.rob) : m_tm[i] && !dead(m1[i].rob);
+      a = p < 0 ? (t_hit[2*NLD] ? t_va[2*NLD+1] : t_va[2*NLD]) : t_hit[i] ? t_va[NLD+i] : t_va[i];
+      tw[i] = 3'd4;
+      for (int k = 0; k < NDW; k++) if (wks_v[k] && !wks_ns[k] && wks_vpn[k] == a[58:12]) tw[i] = 3'(k);
+      if (tm && tw[i][2]) begin walk_v = 1; walk_va = a; end
+    end
+    if (ns_tm && !ns_sent && (wks_v & wks_ns) == '0) begin walk_v = 1; walk_va = ns_addr; walk_ns = 1; end
+    if (&wks_v) walk_v = 0;
+    for (int i = 0; i <= NLD; i++) begin
+      xlen_t a;
+      a = i == NLD ? (t_hit[2*NLD] ? t_va[2*NLD+1] : t_va[2*NLD]) : t_hit[i] ? t_va[NLD+i] : t_va[i];
+      if (walk_v && !walk_ns && tw[i][2] && a[58:12] == walk_va[58:12]) tw[i] = 3'(walk_id);
+    end
   end
   look_t pw_l;
   assign pw_l = look(pw_pa[63:6]);
@@ -607,7 +627,7 @@ module lsu import ooo_pkg::*; (
           L_ADW: if (lq_wall[i] ? sqid_t'(lq_sqt[i] - sq_head) > sqid_t'(NSQ) || sqid_t'(lq_sqt[i] - sq_head) <= sqid_t'(sq_unk - sq_head)
                                 : sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || sq_av[lq_wsq[i][SQL-1:0]]) lq_st[i] <= L_RDY;
           L_MSW: if (!ms_v[lq_ms[i]] || ms_line[lq_ms[i]] != lq_addr[i][63:6]) lq_st[i] <= L_RDY;
-          L_TLBW: if (!walk_busy) lq_st[i] <= L_RDY;
+          L_TLBW: if (walked(lq_wk[i])) lq_st[i] <= L_RDY;
           L_FULL: if (ms_any) lq_st[i] <= L_RDY;
           default: ;
         endcase
@@ -627,7 +647,7 @@ module lsu import ooo_pkg::*; (
           logic [LQL-1:0] i;
           i = m1[p].lq[LQL-1:0];
           lq_addr[i] <= m_tm[p] ? m1[p].a : m_pa[p]; lq_phys[i] <= !m_tm[p]; lq_unc[i] <= m_unc[p]; if (!m1[p].phys) lq_line2[i] <= m_line2[p];
-          lq_st[i] <= m_st[p]; lq_fwd[i] <= m_fwd[p]; lq_src[i] <= m_src[p];
+          lq_wk[i] <= tw[p]; lq_st[i] <= m_st[p]; lq_fwd[i] <= m_fwd[p]; lq_src[i] <= m_src[p];
           lq_wsq[i] <= m_src[p]; lq_cov[i] <= m_cov[p]; lq_wall[i] <= m_wall[p];
           lq_wtd[i] <= m_st[p] == L_ADW;
           if (m1[p].rp && lq_wtd[i] && m_st[p] != L_ADW) begin
@@ -646,7 +666,7 @@ module lsu import ooo_pkg::*; (
         logic [SQL-1:0] q;
         q = sm1.sq[SQL-1:0];
         sq_addr[q] <= s_tm ? sm1.a : s_pa; sq_size[q] <= sm1.size; sq_line2[q] <= s_line2; sq_px[q] <= s_px; sq_unc[q] <= t_nc[2*NLD] || s_pa < RAMBASE; sq_rob[q] <= sm1.rob; sq_vec[q] <= sm1.vec; sq_bm[q] <= sm1.bm;
-        sq_av[q] <= s_ok; sq_tw[q] <= s_tm;
+        sq_av[q] <= s_ok; sq_tw[q] <= s_tm; sq_wk[q] <= tw[NLD];
       end
       if (cf) for (int i = 0; i < NSQ; i++) sq_tw[i] <= 0;
       for (int k = 0; k < NSTD; k++) if (sd_v[k]) begin sq_data[sd_sq[k][SQL-1:0]] <= sd_d[k]; sq_dv[sd_sq[k][SQL-1:0]] <= 1; end

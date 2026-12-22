@@ -24,10 +24,10 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 | Window | 256-entry reorder buffer, 128 loads, 64 stores, 8-wide commit |
 | Schedulers | one queue per port: 24 entries for each of 5 integer ports, 32 for each of 3 memory ports; shared queues of 32 for store data and 48 for floating point; oldest ready first; dependents of a load are woken before its hit is confirmed |
 | Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads (a load does the add or shift-and-add before it itself, if they are renamed together), 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |
-| Vector | renamed and out of order: 128 physical registers of 128 bits, 2 pipes, a register group split into 128-bit pieces at decode. Both pipes: integer and logic (2 cycles). One: floating point (32- and 64-bit). The other: permutes (2), multiply, reductions and crypto (4). 16-byte loads and stores use the scalar memory ports |
-| Vector, uncommon | strided, indexed, segment and fault-only-first memory; divide and square root; 16-bit, widening, narrowing and reducing floating point; fixed point: one at a time at the head of the reorder buffer, one element per cycle |
+| Vector | renamed and out of order: 128 physical registers of 128 bits, 2 pipes, a register group split into 128-bit pieces at decode. Both pipes: integer and logic (2 cycles), floating point of 16, 32 and 64 bits with widening, narrowing and conversions (4). One of them: permutes (2), multiply, int8 dot product, reductions and crypto (4). Floating-point sums over a vector: a unit of its own, in element order, four at a time, one element each per 4 cycles. 16-byte loads and stores use the scalar memory ports |
+| Vector, uncommon | strided, indexed, segment and fault-only-first memory; divide and square root; fixed point: one at a time at the head of the reorder buffer, one element per cycle |
 | Memory | speculative loads with violation detection, store forwarding; a load that has collided waits for that store only, and stops waiting when it proves needless |
-| Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
+| Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, hardware page walker with 4 data walks and 1 instruction walk under way at once. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
 | L1D | 32 KiB 8-way, 32 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
 
@@ -44,6 +44,7 @@ Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md).
     ./run_random.sh SEED COUNT LATENCY
     ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail, one instruction at a time
     GEN=vflow ./run_vrandom.sh ...        # the same with dense code: loops, mispredicted branches, overlapping stores, faults
+    ./run_vdot.sh                # the draft dot-product instructions against plain C
     bench/run_vec.sh             # six loops, scalar against vector
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan
@@ -71,6 +72,13 @@ register filter by mode and hold the overflow flag, as Sscofpmf defines.
 | 0x103 | data cache misses | 0x108 | stores committed |
 | 0x104 | branch mispredictions | 0x109 | instruction TLB misses that filled |
 | 0x105 | loads replayed for ordering | 0x10a | data TLB misses that filled |
+
+## Draft dot-product instructions
+
+`vdot4a`, `vdot4au`, `vdot4asu` and `vdot4aus` add four products of bytes to each 32-bit element, as in draft 0.1 of
+[Zvdot4a8i](https://github.com/riscv/riscv-dot-product). The draft is not ratified and its encodings are reserved in the ratified
+standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. The compiler and Sail used here do not know them:
+`bench/ai.c` uses raw encodings, and `run_vdot.sh` is their only test.
 
 ## Known limits
 

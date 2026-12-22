@@ -28,7 +28,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | Store-set prediction, zero-cycle forwarding | PC-indexed store distance with confidence, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
 | L2 up to 8 MB, ECC, shared by 4 coherent cores | 512 KB, private, no ECC | part |
-| 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; one page walker; Sv39/48/57, Svnapot, Svinval | done |
+| 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; 4 data page walks and 1 instruction walk at once; Sv39/48/57, Svnapot, Svinval | done |
 | Stride and stream prefetch | both | done |
 | Data-dependent prefetcher | - | todo |
 
@@ -39,7 +39,8 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 | Extension | GCC | Sail | Tests | Status |
 |---|---|---|---|---|
 | Zicond | yes | yes | yes | done |
-| V, Zvfh | yes | yes | yes | done; slow, see above |
+| V, Zvfh | yes | yes | yes | done; uncommon instructions are slow, see above |
+| Zvdot4a8i (draft 0.1, was Zvqdotq) | no | no | no | done as an experiment, off until enabled by a custom CSR; own test only |
 | Zabha, Zawrs, Zimop, Zcmop, Zicbom, Zicboz, Zicbop, Svadu, Svpbmt | yes | yes | yes | done |
 | H, Sv39x4/48x4/57x4, Sh* | yes | yes | yes | done |
 | Ssnpm, Smnpm, Smmpm, Smstateen, Ssstateen, Sscofpmf | yes | yes | yes | done |
@@ -134,15 +135,29 @@ limits the program. Big core, cycles:
 
 | Kernel | Scalar | Vector | Vector x4 | Limited by (best vector version, else scalar) |
 |---|---|---|---|---|
-| Prefill, int8 | 449,054 | 223,839 | 55,394 | dependencies or execution units: 4.7 multiply-adds per cycle |
-| Prefill, fp16 | 117,705 | 333,364 | 268,347 | the serial vector engine: vector code is slower than scalar |
-| Decode, int8, 768 KiB | 1,350,989 | 765,621 | 282,074 | dependencies or execution units; memory bus 13% busy |
-| Decode, fp32, 768 KiB | 749,053 | 223,642 | 131,896 | dependencies or execution units: 1.5 multiply-adds per cycle, one pipe can do 4 |
-| Attention over KV cache | 513,117 | 180,101 | 154,625 | dependencies or execution units; memory bus 21% busy |
-| Embedding lookup | 453,758 | 143,650 | 142,798 | dependencies or execution units; 3 reads in flight, 32 possible |
-| Embedding lookup, 4K pages | 538,071 | 185,876 | 185,295 | address translation: the page walker is busy 54% of the time |
+| Prefill, int8 | 449,054 | 223,839 | 55,394; 21,693 with dot product | dependencies or execution units; with dot product, branch prediction: 12 multiply-adds per cycle |
+| Prefill, fp16 | 117,705 | 32,763 | 14,863 | vector registers, held while the sums are added in order |
+| Prefill, fp32, four tokens at once | 245,378 | - | 51,833 | dependencies or execution units: 5.1 multiply-adds per cycle, 8 possible |
+| Decode, int8, 768 KiB | 1,350,989 | 765,621 | 258,587; 107,946 with dot product | dependencies or execution units |
+| Decode, fp32, 768 KiB | 749,053 | 221,413 | 114,777 | dependencies or execution units; memory bus 32% busy |
+| Attention over KV cache | 513,117 | 154,330 | 119,298 | dependencies or execution units |
+| Embedding lookup | 453,758 | 143,361 | 143,092 | memory latency; 3 reads in flight, 32 possible |
+| Embedding lookup, 4K pages | 533,319 | 170,018 | 169,806 | memory latency; a page walk is under way 47% of the time |
 | Tokenizer | 265,204 | - | - | branch prediction: 69% of slots |
 | Graph search | 1,989,434 | - | - | memory latency, then branch prediction |
+
+The first items below were built from an earlier version of this table. What each bought:
+
+- **fp16 and widening floating point in the pipes**: fp16 prefill 333,364 to 38,583 cycles (x4: 268,347 to 24,769). It had been slower than scalar code.
+- **Vector sums out of order with other work, not at the head of the reorder buffer**: fp16 prefill 24,769 to 14,863, attention
+  153,996 to 119,298, fp32 decode 131,384 to 114,777 (all x4). The elements are still added in order, as Sail does for both forms;
+  the standard would let the unordered form go faster. Work waiting for a sum holds registers: with 256 vector registers instead
+  of 128, fp16 prefill would take 8,715 cycles, and nothing else here would change by more than 2%.
+- **Second floating-point pipe**: 21% on code written for it (four tokens at once: 65,866 to 51,833), nothing elsewhere, and attention is 2.5% slower with it. What
+  compilers make of a simple dot product adds into one register group, and each step waits for the one before. Kept, on the strength of one kernel.
+- **int8 dot product**: 2.4 to 2.6 times faster than the best plain vector code.
+- **Four data page walks**: independent random loads over 4,096 pages 343,821 to 138,589 (two walks: 194,599); embedding lookup with
+  4K pages 8% faster, and two walks would do for it. The small core keeps one data walk.
 
 Limits of these numbers: the memory model has a fixed 100-cycle latency and moves up to 32 bytes per cycle, more than many real
 systems give one core. The kernels are small and synthetic, with no real model, tokenizer or data set. The verdict is a rule of
@@ -153,9 +168,9 @@ resources and heterogeneous cores. Ranked by what was measured here:
 
 | Item | Evidence | Decision |
 |---|---|---|
-| fp16 and widening FP in the vector pipes | vector code 2.3 to 2.8 times slower than scalar | first |
-| int8 dot product (four multiplies per lane), second vector FP pipe | decode and prefill wait on arithmetic, not memory | second |
-| Several page walks at once | 4K pages cost embedding lookup 30%, walker busy 54% | third |
+| fp16 and widening FP in the vector pipes | vector code was 2.3 to 2.8 times slower than scalar | done |
+| int8 dot product (four multiplies per lane), second vector FP pipe | decode and prefill waited on arithmetic, not memory | done |
+| Several page walks at once | 4K pages cost embedding lookup 30%, now 19% | done |
 | Two taken branches per cycle | estimate above: interpreter 20%, sieve 8%; does nothing for the tokenizer, which mispredicts | fourth |
 | Tokenizer and graph mispredictions | 69% and 41% of slots | study per branch first |
 | Matrix engine | int8 is far from what the vector pipes could do | after the dot product; needs a stable specification |
@@ -166,8 +181,8 @@ resources and heterogeneous cores. Ranked by what was measured here:
 | Core tiers, workload classification, coherence, CXL | needs more than one core | after coherence |
 | SMT | not measured | core tiers preferred |
 
-The agenda expects decode to be limited by memory bandwidth. On this core it is not, yet: arithmetic is slow enough that one core
-leaves the bus mostly idle. That should change as the first two items are done, so measure again after each.
+The agenda expects decode to be limited by memory bandwidth. On this core it is not, yet: with the first items done, fp32 decode
+keeps the bus only 32% busy. More would come from adding into several register groups, which is up to software.
 
 ## Two sizes from one source
 
@@ -202,11 +217,9 @@ Area, energy and clock speed have not been measured for either.
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. fp16 and widening floating point in the vector pipes, the int8 dot product, then concurrent page walks (see the AI table).
-   After them two taken branches per cycle and more fusion (pairs with the same destination, compare-branch). (Move elimination and load-address
-   fusion are done; 8-wide and a micro-op cache wait for a program that needs them.)
-3. Vector: a second floating-point pipe, reducing floating point, strided and indexed memory at speed. (Two 128-bit out-of-order
-   pipes for the common instructions are done; the rest are correct but serial.)
+2. Two taken branches per cycle, then more fusion (pairs with the same destination, compare-branch). (Move elimination, load-address
+   fusion, concurrent page walks and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
+3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
 5. Cache hierarchy, then coherence for 4 cores.
 6. Stack-pointer tracking, data-dependent prefetcher with a constant-time switch.

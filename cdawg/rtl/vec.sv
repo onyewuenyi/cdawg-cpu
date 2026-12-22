@@ -7,6 +7,7 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
   input  logic        go,                    // held until fin
   input  logic [31:0] i,
   input  xlen_t       x1, x2,                // scalar operands
+  input  logic        don,                   // the draft dot-product instructions are enabled
   input  logic        von, fon,              // mstatus.VS, mstatus.FS is not Off
   input  logic [2:0]  frm,
   output logic [4:0]  ffl,                   // floating-point flags
@@ -194,6 +195,10 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
       6'h29: r = d * b + a;                                                 // vmadd: vd = vs1*vd + vs2
       6'h2b: r = a - d * b;
       6'h2d: r = d + a * b;
+      6'h28, 6'h2a, 6'h2c, 6'h2e: begin                                     // vdot4: four products of bytes
+        logic signed [31:0] s; s = d[31:0];
+        for (int j = 0; j < 4; j++) s = s + 32'($signed({(f6[2] ^ f6[1]) & a[8*j + 7], a[8*j +: 8]}) * $signed({f6[2] & b[8*j + 7], b[8*j +: 8]}));
+        r = 64'(s); end
       6'h2f: r = d - a * b;
       6'h30, 6'h34: r = au + bu;
       6'h31, 6'h35: r = as + bs;

@@ -64,6 +64,8 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
     end
 endmodule
 
+// Several walks take turns in one datapath, a step each: walk 0 is for fetch and for the instruction at the head, the others for data.
+// A walk whose page-table entry is not in the cache has its miss started and is asked again in its next turn.
 module ptw import ooo_pkg::*; (
   input  logic         clk, rst,
   input  tlbf_t        flush,
@@ -81,7 +83,10 @@ module ptw import ooo_pkg::*; (
   output logic [1:0]   rres,                  // 0 try the access again, 1 page fault, 2 access fault, 3 guest page fault
   output xlen_t        rgpa,                  // guest physical address that faulted
   output logic [1:0]   rimp,                  // it was a guest page-table entry being 1 read, 2 written
-  output logic         ibusy, dbusy,          // drops in the cycle after the fill
+  input  logic [1:0]   dreq_id,               // a data walk that is free
+  input  logic         dreq_ns,
+  output logic [NDW-1:0] dbusy, dns,          // drops in the cycle after the fill; the walk is for the access at the head
+  output logic [NDW-1:0][46:0] dvpn,
   output logic         ifill, dfill,
   output tlbe_t        fill,
   output logic         m_v,                   // read of one PTE through the L1 data cache
@@ -94,17 +99,36 @@ module ptw import ooo_pkg::*; (
   // P_PTE reads an entry of the first stage, P_PU updates it; P_G and P_GU do the same in the second stage
   typedef enum logic [2:0] {P_IDLE, P_L2, P_PTE, P_PU, P_G, P_GU, P_FIN} pst_t;
   typedef enum logic [1:0] {G_RD, G_WR, G_FIN} gfor_t;                        // what the second stage translates: a PTE read, a PTE write, the access
-  pst_t        st;
-  gfor_t       gfor;
-  logic        isd, isr;                      // walking for the data side; for the head
-  vctx_t       ic, dc, c;
-  xlen_t       iva, dva, va, upd, gupd, gpa, ppa;   // upd, gupd: updated entry of each stage, as one can wait for the other; ppa: physical address of the first-stage entry
-  logic [1:0]  acc;
-  logic [2:0]  lvl, glvl;
-  logic [43:0] gbase;
-  logic        gl;                            // a global non-leaf entry was passed
-  tlbe_t       f;                             // entry being built
-  logic [1:0]  res;
+  typedef struct packed {
+    pst_t st; gfor_t gfor; logic isr, ns;       // isr: for the head
+    vctx_t c; xlen_t va, upd, gupd, gpa, ppa;   // upd, gupd: updated entry of each stage, as one can wait for the other; ppa: physical address of the first-stage entry
+    logic [2:0] lvl, glvl; logic [43:0] gbase;
+    logic gl;                                   // a global non-leaf entry was passed
+    tlbe_t f;                                   // entry being built
+    logic [1:0] res;
+  } walk_t;
+  localparam int NW = NDW + 1;
+  walk_t       w [NW];
+  walk_t       q;                               // the walk whose turn it is
+  logic [2:0]  s, last;
+  always_comb begin
+    s = last;
+    for (int k = NW; k > 0; k--) begin
+      logic [3:0] j; j = 4'(last) + 4'(k); if (j >= 4'(NW)) j = j - 4'(NW);
+      if (w[j[2:0]].st != P_IDLE) s = j[2:0];
+    end
+    q = w[s];
+    for (int k = 0; k < NDW; k++) begin dbusy[k] = w[k+1].st != P_IDLE; dns[k] = w[k+1].ns; dvpn[k] = w[k+1].va[58:12]; end
+  end
+  always_ff @(posedge clk) last <= rst ? '0 : s;
+  wire         isd = s != 0, isr = q.isr;
+  wire pst_t   st = q.st;
+  wire gfor_t  gfor = q.gfor;
+  wire vctx_t  c = q.c;
+  wire xlen_t  va = q.va, gpa = q.gpa;
+  wire tlbe_t  f = q.f;
+  wire [2:0]   lvl = q.lvl, glvl = q.glvl;
+  wire [1:0]   acc = racc;
   wire [46:0]  vpn = va[58:12];
   // second level: 512 sets, 4 ways, 4 KiB pages
   tlbe_t       l2 [512][4];
@@ -125,15 +149,15 @@ module ptw import ooo_pkg::*; (
   // the root of the second stage is four pages long
   wire         groot = glvl == 3'd2 + 3'(c.gmode);
   wire [10:0]  gidx  = 11'(gpa[58:12] >> (6'(glvl) * 6'd9));
-  wire xlen_t  g_pa  = groot ? {8'b0, gbase[43:2], gidx, 3'b0} : {8'b0, gbase, gidx[8:0], 3'b0};
+  wire xlen_t  g_pa  = groot ? {8'b0, q.gbase[43:2], gidx, 3'b0} : {8'b0, q.gbase, gidx[8:0], 3'b0};
   wire         ing   = st == P_G || st == P_GU;
-  assign m_pa = ing ? g_pa : ppa;
+  assign m_pa = ing ? g_pa : q.ppa;
   assign m_we = st == P_PU || st == P_GU;
   wire         bad   = !is_ram(m_pa) || !pmp_ok(m_pa, 2'd1, m_we ? 2'd1 : 2'd0, pmpcfg, pmpaddr);
   // first-stage entries can name guest physical addresses that the second stage is too narrow for
   wire         wide  = st == P_G && (c.gmode == 2'd0 ? gpa[63:41] != 0 : c.gmode == 2'd1 ? gpa[63:50] != 0 : gpa[63:59] != 0);
   assign m_v  = (st inside {P_PTE, P_G} || m_we) && !bad && !wide;
-  assign m_wd = ing ? gupd : upd;
+  assign m_wd = ing ? q.gupd : q.upd;
   // the entry just read
   wire         pbe    = ing ? c.gpbmte : c.pbmte;
   wire [2:0]   lv     = ing ? glvl : lvl;
@@ -159,82 +183,84 @@ module ptw import ooo_pkg::*; (
   assign ifill = done && !isr && !isd && !flush.v && !kill;
   assign dfill = done && !isr && isd && !flush.v && !kill;
   assign rdone = st == P_FIN && isr;
-  assign rres  = res;
+  assign rres  = q.res;
   assign rgpa  = gpa;
-  assign rimp  = res != 2'd3 || gfor == G_FIN ? 2'd0 : gfor == G_RD ? 2'd1 : 2'd2;
+  assign rimp  = q.res != 2'd3 || gfor == G_FIN ? 2'd0 : gfor == G_RD ? 2'd1 : 2'd2;
 
-  task automatic start_g(input gfor_t w, input xlen_t a);
-    st <= P_G; gfor <= w; gpa <= a; gbase <= c.groot; glvl <= 3'd2 + 3'(c.gmode);
+  task automatic start_g(inout walk_t n, input gfor_t x, input xlen_t a);
+    n.st = P_G; n.gfor = x; n.gpa = a; n.gbase = c.groot; n.glvl = 3'd2 + 3'(c.gmode);
   endtask
-  task automatic fail(input logic [1:0] why);
-    st <= P_FIN; res <= why; f.flt <= 1; f.lvl <= 0; f.nap <= 0; f.g <= 0; f.frag <= 0;
+  task automatic fail(inout walk_t n, input logic [1:0] why);
+    n.st = P_FIN; n.res = why; n.f.flt = 1; n.f.lvl = 0; n.f.nap = 0; n.f.g = 0; n.f.frag = 0;
   endtask
-  task automatic start(input xlen_t a, input vctx_t x, input logic head);
-    c <= x; va <= a; st <= P_L2; isr <= head;
-  endtask
+  function automatic walk_t start(input xlen_t a, input vctx_t x, input logic head, ns);
+    start = '0; start.c = x; start.va = a; start.st = P_L2; start.isr = head; start.ns = ns;
+  endfunction
 
   always_ff @(posedge clk)
     if (rst || flush.v || kill) begin
-      st <= P_IDLE; ibusy <= 0; dbusy <= 0;
+      for (int k = 0; k < NW; k++) w[k].st <= P_IDLE;
       if (rst) l2r <= 0;
       // by page: one set.  By address space alone: everything, as finding the entries would take a sweep
       if (rst || (flush.v && !flush.va_v)) for (int i = 0; i < 512; i++) l2v[i] <= '0;
       else if (flush.v) l2v[flush.vpn[8:0]] <= '0;
     end else begin
-      if (ireq_v && !ibusy) begin ibusy <= 1; iva <= ireq_va; ic <= ireq_ctx; end
-      if (dreq_v && !dbusy) begin dbusy <= 1; dva <= dreq_va; dc <= dreq_ctx; end
+      walk_t n;
+      n = q;
       case (st)
-        P_IDLE: if (rv) begin start(rva, rctx, 1'b1); acc <= racc; end
-                else if (dbusy || ibusy) begin isd <= dbusy; if (dbusy) start(dva, dc, 1'b0); else start(iva, ic, 1'b0); end
-        P_L2:   if (l2hit && !isr) st <= P_IDLE;
+        P_L2:   if (l2hit && !isr) n.st = P_IDLE;
                 else begin
-                  f <= '0; f.v <= 1; f.vpn <= vpn; f.asid <= c.asid; f.virt <= c.v; f.vmid <= c.vmid; {f.gr, f.gw, f.gx} <= 3'b111;
-                  gl <= 0; res <= 0; gfor <= G_FIN; gpa <= va; lvl <= 3'd2 + 3'(c.mode);
-                  if (!c.on) st <= P_FIN;
-                  else if (!va_ok(va, c)) begin st <= P_FIN; res <= c.vs ? 2'd1 : 2'd3; f.flt <= 1; end
-                  else if (!c.vs) begin {f.r, f.w, f.x, f.a, f.d} <= '1; f.lvl <= 3'd7; start_g(G_FIN, va); end
+                  n.f = '0; n.f.v = 1; n.f.vpn = vpn; n.f.asid = c.asid; n.f.virt = c.v; n.f.vmid = c.vmid; {n.f.gr, n.f.gw, n.f.gx} = 3'b111;
+                  n.gl = 0; n.res = 0; n.gfor = G_FIN; n.gpa = va; n.lvl = 3'd2 + 3'(c.mode);
+                  if (!c.on) n.st = P_FIN;
+                  else if (!va_ok(va, c)) begin n.st = P_FIN; n.res = c.vs ? 2'd1 : 2'd3; n.f.flt = 1; end
+                  else if (!c.vs) begin {n.f.r, n.f.w, n.f.x, n.f.a, n.f.d} = '1; n.f.lvl = 3'd7; start_g(n, G_FIN, va); end
                   else begin
-                    ppa <= pteadr(c.root, 3'd2 + 3'(c.mode), vpn); st <= P_PTE;
-                    if (c.gs) start_g(G_RD, pteadr(c.root, 3'd2 + 3'(c.mode), vpn));
+                    n.ppa = pteadr(c.root, 3'd2 + 3'(c.mode), vpn); n.st = P_PTE;
+                    if (c.gs) start_g(n, G_RD, pteadr(c.root, 3'd2 + 3'(c.mode), vpn));
                   end
                 end
-        P_PTE:  if (bad) fail(2'd2);
+        P_PTE:  if (bad) fail(n, 2'd2);
                 else if (m_ack) begin
-                  if (inval) fail(2'd1);
+                  if (inval) fail(n, 2'd1);
                   else if (!leaf) begin
-                    gl <= gl | m_d[5]; lvl <= lvl - 1; ppa <= pteadr(m_d[53:10], lvl - 3'd1, vpn);
-                    if (c.gs) start_g(G_RD, pteadr(m_d[53:10], lvl - 3'd1, vpn));
-                  end else if (isr && (!rperm || (adn && !c.adue))) fail(2'd1);
+                    n.gl = q.gl | m_d[5]; n.lvl = lvl - 1; n.ppa = pteadr(m_d[53:10], lvl - 3'd1, vpn);
+                    if (c.gs) start_g(n, G_RD, pteadr(m_d[53:10], lvl - 3'd1, vpn));
+                  end else if (isr && (!rperm || (adn && !c.adue))) fail(n, 2'd1);
                   else if (isr && adn) begin
-                    upd <= m_d | 64'h40 | (wrd ? 64'h80 : 64'h0); st <= P_PU;
-                    if (c.gs) start_g(G_WR, gpa);
+                    n.upd = m_d | 64'h40 | (wrd ? 64'h80 : 64'h0); n.st = P_PU;
+                    if (c.gs) start_g(n, G_WR, gpa);
                   end else begin
-                    f.ppn <= lppn; f.lvl <= lvl; f.nap <= m_d[63]; f.nc <= m_d[62:61] != 0; f.g <= m_d[5] | gl;
-                    {f.d, f.a, f.u, f.x, f.w, f.r} <= {m_d[7], m_d[6], m_d[4], m_d[3], m_d[2], m_d[1]};
-                    st <= P_FIN;
-                    if (c.gs) start_g(G_FIN, {8'b0, lppn, va[11:0]});
+                    n.f.ppn = lppn; n.f.lvl = lvl; n.f.nap = m_d[63]; n.f.nc = m_d[62:61] != 0; n.f.g = m_d[5] | q.gl;
+                    {n.f.d, n.f.a, n.f.u, n.f.x, n.f.w, n.f.r} = {m_d[7], m_d[6], m_d[4], m_d[3], m_d[2], m_d[1]};
+                    n.st = P_FIN;
+                    if (c.gs) start_g(n, G_FIN, {8'b0, lppn, va[11:0]});
                   end
                 end
-        P_PU:   if (bad) fail(2'd2); else if (m_ack) st <= P_PTE;             // then read it again
-        P_G:    if (wide) fail(2'd3);
-                else if (bad) fail(2'd2);
+        P_PU:   if (bad) fail(n, 2'd2); else if (m_ack) n.st = P_PTE;             // then read it again
+        P_G:    if (wide) fail(n, 2'd3);
+                else if (bad) fail(n, 2'd2);
                 else if (m_ack) begin
-                  if (inval) fail(2'd3);
-                  else if (!leaf) begin glvl <= glvl - 1; gbase <= m_d[53:10]; end
-                  else if ((isr || gfor != G_FIN) && (!gperm || (adn && !(isr && c.gadue)))) fail(2'd3);
-                  else if (isr && adn) begin gupd <= m_d | 64'h40 | (wrd ? 64'h80 : 64'h0); st <= P_GU; end
+                  if (inval) fail(n, 2'd3);
+                  else if (!leaf) begin n.glvl = glvl - 1; n.gbase = m_d[53:10]; end
+                  else if ((isr || gfor != G_FIN) && (!gperm || (adn && !(isr && c.gadue)))) fail(n, 2'd3);
+                  else if (isr && adn) begin n.gupd = m_d | 64'h40 | (wrd ? 64'h80 : 64'h0); n.st = P_GU; end
                   else if (gfor != G_FIN) begin
-                    ppa <= {8'b0, lppn, gpa[11:0]}; st <= gfor == G_WR ? P_PU : P_PTE;
+                    n.ppa = {8'b0, lppn, gpa[11:0]}; n.st = gfor == G_WR ? P_PU : P_PTE;
                   end else begin
-                    f.ppn <= lppn; {f.lvl, f.nap} <= szm; f.frag <= c.vs && szv > szg; f.nc <= f.nc || m_d[62:61] != 0;
-                    f.gr <= m_d[1] && m_d[4] && m_d[6]; f.gx <= m_d[3] && m_d[4] && m_d[6]; f.gw <= m_d[2] && m_d[4] && m_d[6] && m_d[7];
-                    st <= P_FIN;
+                    n.f.ppn = lppn; {n.f.lvl, n.f.nap} = szm; n.f.frag = c.vs && szv > szg; n.f.nc = f.nc || m_d[62:61] != 0;
+                    n.f.gr = m_d[1] && m_d[4] && m_d[6]; n.f.gx = m_d[3] && m_d[4] && m_d[6]; n.f.gw = m_d[2] && m_d[4] && m_d[6] && m_d[7];
+                    n.st = P_FIN;
                   end
                 end
-        P_GU:   if (bad) fail(2'd2); else if (m_ack) st <= P_G;
-        default: st <= P_IDLE;
+        P_GU:   if (bad) fail(n, 2'd2); else if (m_ack) n.st = P_G;
+        default: n.st = P_IDLE;
       endcase
-      if (done && !isr) begin if (isd) dbusy <= 0; else ibusy <= 0; end
+      if (st != P_IDLE) w[s] <= n;
+      if (w[0].st == P_IDLE) begin
+        if (rv) w[0] <= start(rva, rctx, 1'b1, 1'b0); else if (ireq_v) w[0] <= start(ireq_va, ireq_ctx, 1'b0, 1'b0);
+      end
+      if (dreq_v) w[3'(dreq_id) + 3'd1] <= start(dreq_va, dreq_ctx, 1'b0, dreq_ns);
       if (st == P_FIN && !isr && !f.flt && c.on && f.lvl == 0 && !f.nap && !f.frag && f.a && (f.d || !f.w)) begin
         l2[vpn[8:0]][l2r] <= f; l2v[vpn[8:0]][l2r] <= 1; l2r <= l2r + 1;
       end

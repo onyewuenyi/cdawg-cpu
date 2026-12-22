@@ -27,6 +27,7 @@ module csr import ooo_pkg::*; (
   output logic [1:0]  fs,
   output logic [2:0]  frm,
   output logic [1:0]  vs,                // vector state; the vector CSRs themselves live in the vector unit
+  output logic        dot_en,            // custom CSR 0x7c0, bit 0: the draft dot-product instructions exist; off after reset
   input  logic        v_dirty,
   output logic        vcw,
   output logic [63:0] vcd,
@@ -163,6 +164,7 @@ module csr import ooo_pkg::*; (
       12'h60a: begin rv = henvcfg; noh = prv != 2'd3 && !msenv; end
       [12'h60c:12'h60f]: begin rv = {hse[addr[1:0]] && mse[addr[1:0]], hsenv && msenv && addr[1:0] == 0, 62'b0}; noh = prv != 2'd3 && !mse[addr[1:0]]; end
       12'h747: rv = {30'b0, mpmm, 32'b0};
+      12'h7c0: rv = 64'(dot_en);
       12'hda0: begin
         for (int i = 3; i < 32; i++) rv[i] = hpe[i][63];
         if (prv != 2'd3) rv[31:0] &= mcounteren;
@@ -271,7 +273,7 @@ module csr import ooo_pkg::*; (
       mcounteren <= 0; scounteren <= 0; mcountinhibit <= 0;
       pmpcfg <= '0; satp <= 0; senvcfg <= 0;
       {virt, mpv, gva, v_sie, v_spie, v_spp, v_sum, v_mxr, v_fs, v_vs, vtsr, vtw, vtvm, hu, spvp, spv, hgva} <= '0;
-      mpmm <= 0; hupmm <= 0; spmm <= 0; mse <= 0; hse <= 0; msenv <= 0; hsenv <= 0;
+      mpmm <= 0; dot_en <= 0; hupmm <= 0; spmm <= 0; mse <= 0; hse <= 0; msenv <= 0; hsenv <= 0;
       vstvec <= 0; vsepc <= 0; vscause <= 0; vstval <= 0; vsscratch <= 0; vstimecmp <= 0; vsatp <= 0; hgatp <= 0;
       hedeleg <= 0; htimedelta <= 0; henvraw <= 0; htval <= 0; htinst <= 0; mtval2 <= 0; mtinst <= 0; hideleg <= 0; hvip <= 0; hcounteren <= 0;
       for (int i = 0; i < 16; i++) pmpraw[i] <= 0;
@@ -367,6 +369,7 @@ module csr import ooo_pkg::*; (
           12'h606: hcounteren <= nv[31:0];
           12'h60a: begin henvraw <= nv & {menvcfg[63:61], 61'h3_0000_00f1}; if (nv[5:4] == 2'd2) henvraw[5:4] <= henvraw[5:4]; if (nv[33:32] == 2'd1) henvraw[33:32] <= henvraw[33:32]; end
           [12'h60c:12'h60f]: begin hse[addr[1:0]] <= nv[63] && mse[addr[1:0]]; if (addr[1:0] == 0) hsenv <= nv[62] && msenv; end
+          12'h7c0: dot_en <= nv[0];
           12'h747: if (nv[33:32] != 2'd1) mpmm <= nv[33:32];
           12'h643: htval <= nv;
           12'h644: mipsw[2] <= nv[2];

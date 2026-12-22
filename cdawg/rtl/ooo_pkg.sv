@@ -8,7 +8,7 @@ package ooo_pkg;
   localparam int NSTD   = 2;           // store-data pipes
   localparam int NAR    = 97;          // architectural registers: x0-x31, f0-f31, v0-v31, vl
   localparam int AVL    = 96;
-  localparam int NVX    = 2;           // vector pipes: both do simple integer work; 0 has floating point; 1 multiplies, permutes, reduces
+  localparam int NVX    = 2;           // vector pipes: all do simple integer work, the first NVFP floating point, the last multiplies, permutes, reduces
   localparam int NSRC   = 5;           // most sources of one operation
   localparam int NFP    = 2;           // floating-point pipes
   localparam int NHEV   = 10;          // events the performance counters can count
@@ -31,6 +31,8 @@ package ooo_pkg;
   localparam int VPL    = 6;           // log2 physical vector registers
   localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
   localparam int NDTLB  = 32;          // first-level data TLB
+  localparam int NVFP   = 1;
+  localparam int NDW    = 1;           // data-side page walks at once
   localparam int MSL    = 4;           // log2 L1D misses outstanding
 `else
   localparam int DW     = 6;
@@ -49,6 +51,8 @@ package ooo_pkg;
   localparam int VPL    = 7;
   localparam int TAGEI  = 10;
   localparam int NDTLB  = 64;
+  localparam int NVFP   = 2;
+  localparam int NDW    = 4;
   localparam int MSL    = 5;
 `endif
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
@@ -142,7 +146,7 @@ package ooo_pkg;
     A_MAX, A_MAXU, A_MIN, A_MINU, A_SEXTB, A_SEXTH, A_ZEXTH, A_ROL, A_ROR, A_ORCB, A_REV8,
     A_BCLR, A_BEXT, A_BINV, A_BSET, A_CZEQZ, A_CZNEZ, A_VSET
   } aluop_t;
-  typedef enum logic [2:0] {VO_ALU, VO_PRM, VO_MUL, VO_RED, VO_VC, VO_FP} vop_t;   // the first two take 2 cycles, the others 4
+  typedef enum logic [2:0] {VO_ALU, VO_PRM, VO_MUL, VO_RED, VO_VC, VO_FP, VO_FRED} vop_t;   // the first two take 2 cycles, the others 4; FRED has its own unit
 
   typedef enum logic [3:0] {M_MUL, M_MULH, M_MULHSU, M_MULHU, M_DIV, M_DIVU, M_REM, M_REMU,
                             M_CLMUL, M_CLMULH, M_CLMULR} mdop_t;

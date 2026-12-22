@@ -107,6 +107,20 @@ module valu #(parameter int E = 0) (
   end
 endmodule
 
+// sums of four products of bytes, added to c
+module vdot4 (input logic sa, sb, input logic [127:0] a, b, c, output logic [127:0] y);
+  always_comb
+    for (int k = 0; k < 4; k++) begin
+      logic signed [17:0] t; logic signed [19:0] s;
+      s = '0;
+      for (int j = 0; j < 4; j++) begin
+        t = $signed({sa & a[32*k + 8*j + 7], a[32*k + 8*j +: 8]}) * $signed({sb & b[32*k + 8*j + 7], b[32*k + 8*j +: 8]});
+        s = s + 20'(t);
+      end
+      y[32*k +: 32] = c[32*k +: 32] + 32'(s);
+    end
+endmodule
+
 module vmuls #(parameter int E = 0) (
   input  logic         en,
   input  logic         hi, sa, sb,           // high half; operands signed
@@ -197,13 +211,13 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   // ---- operand read: decode, and put the sources into the operation's element width
   wire [31:0] i = u.instr;
   wire [7:0]  vt = u.vt;
-  wire        vill = 0, von = 1, fon = 1;
+  wire        vill = 0, von = 1, fon = 1, don = 1;
   wire [6:0]  vstart = '0;
   wire xlen_t x1 = '0, x2 = '0;
   xlen_t      xs;
   logic isset;
   `include "vfields.svh"
-  wire shiftn = opi && f6 inside {6'h2c, 6'h2d};
+  wire shiftn = (opi && f6 inside {6'h2c, 6'h2d}) || fcn;       // two source registers to one
   wire xsc    = opf && vx;
   assign xs = !xsc ? x : sew == 1 ? (&x[63:16] ? x : 64'h7e00) : sew == 2 ? (&x[63:32] ? x : 64'h7fc0_0000) : x;
   function automatic vreg_t splat(input xlen_t a, input logic [1:0] e);
@@ -219,6 +233,29 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
       default: for (int k = 0; k < 2; k++) wid[64*k +: 64] = {{32{sg & p[32*k+31]}}, p[32*k +: 32]};
     endcase
   endfunction
+  // the same for floating point: exact, and signalling NaNs stay signalling
+  function automatic logic [31:0] h2s(input logic [15:0] x);
+    logic [7:0] ex; logic [9:0] f; logic [3:0] lz;
+    f = x[9:0]; lz = 0; for (int k = 0; k < 10; k++) if (f[k]) lz = 4'(9 - k);
+    if (&x[14:10]) ex = 8'hff; else if (x[14:10] != 0) ex = 8'(x[14:10]) + 8'd112;
+    else if (f != 0) begin ex = 8'd112 - 8'(lz); f = f << (lz + 4'd1); end else ex = 0;
+    return {x[15], ex, f, 13'b0};
+  endfunction
+  function automatic logic [63:0] s2d(input logic [31:0] x);
+    logic [10:0] ex; logic [22:0] f; logic [4:0] lz;
+    f = x[22:0]; lz = 0; for (int k = 0; k < 23; k++) if (f[k]) lz = 5'(22 - k);
+    if (&x[30:23]) ex = 11'h7ff; else if (x[30:23] != 0) ex = 11'(x[30:23]) + 11'd896;
+    else if (f != 0) begin ex = 11'd896 - 11'(lz); f = f << (lz + 5'd1); end else ex = 0;
+    return {x[31], ex, f, 29'b0};
+  endfunction
+  function automatic vreg_t fwid(input vreg_t s, input logic s32, input logic h);
+    logic [63:0] p;
+    p = h ? s[127:64] : s[63:0];
+    if (s32) for (int k = 0; k < 2; k++) fwid[64*k +: 64] = s2d(p[32*k +: 32]);
+    else for (int k = 0; k < 4; k++) fwid[32*k +: 32] = h2s(p[16*k +: 16]);
+  endfunction
+  // conversions: from floating point to integer, from integer, between floating-point widths
+  wire fc2i = fcv && vs1[2:0] inside {3'd0, 3'd1, 3'd6, 3'd7}, fi2c = fcv && vs1[2:0] inside {3'd2, 3'd3}, fc2f = fcv && vs1[2:0] inside {3'd4, 3'd5};
   wire uim = f6 inside {6'h0c, 6'h0e, 6'h0f, 6'h25, 6'h35, [6'h28:6'h2f]};
   wire xlen_t immv = vx ? xs : rot ? 64'({f6[0], vs1}) : uim ? 64'(vs1) : {{59{vs1[4]}}, vs1};
   wire [1:0]  we = 2'(sew + 3'(widen | shiftn));                  // width the elements are computed in
@@ -238,8 +275,14 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
     endcase
     rb = vv && !mvxs ? s1 : splat(immv, sew[1:0]);
     ra = s2;
-    if (widen | shiftn) rb = wid(rb, sew[1:0], u.vk[0], sg1);
-    if (widen && !w2) ra = wid(ra, sew[1:0], u.vk[0], sg2);
+    if (fcv) sg2 = vs1[0];
+    if (FP && fpu) begin                     // integers and values about to change format are only spread out
+      if (widen) rb = fwid(rb, sew[1], u.vk[0]);
+      if (widen && !w2) ra = fi2c | fc2f ? wid(ra, sew[1:0], u.vk[0], sg2) : fwid(ra, sew[1], u.vk[0]);
+    end else begin
+      if (widen | shiftn) rb = wid(rb, sew[1:0], u.vk[0], sg1);
+      if (widen && !w2) ra = wid(ra, sew[1:0], u.vk[0], sg2);
+    end
     if (ext) begin
       logic [2:0] kk;
       kk = u.vk;
@@ -279,6 +322,7 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   logic [4:0]   op1;
   logic [1:0]   e1_, xe1, xe2;
   logic [2:0]   pop1;
+  logic         dot1;
   logic         hi1, sa1, sb1, sub1, add1, mfrm1, red1, vc1, mul1, fsx1;
   logic [127:0] ml1;
   logic [1:0]   xk1;                         // scalar result: 0 element 0, 1 count, 2 first
@@ -290,6 +334,7 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
     // multiply: products of vs1 and vs2, or of vs1 and vd
     hi1 <= opm && f6 inside {6'h24, 6'h26, 6'h27}; sa1 <= f6 != 6'h24; sb1 <= f6 == 6'h27;
     sub1 <= f6 inside {6'h2b, 6'h2f}; add1 <= f6 inside {6'h29, 6'h2d, [6'h3c:6'h3f]}; mfrm1 <= f6 inside {6'h29, 6'h2b};
+    dot1 <= dot4; if (dot4) begin sa1 <= f6[2] ^ f6[1]; sb1 <= f6[2]; end
     red1 <= red; vc1 <= isvc; mul1 <= u.op == 6'(VO_MUL);
     xe1 <= sew[1:0]; xk1 <= cpop ? 2'd1 : first ? 2'd2 : 2'd0; xf1 <= opf;
     for (int k = 0; k < 128; k++) begin      // mask logic
@@ -354,27 +399,30 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   vmerge mg2(.en(v2), .c(c2), .vl(vl2), .v0(m2_), .old(d2), .r(r2), .m(mr2), .y(y2));
 
   // ---- V4
-  vreg_t r3, r4, fy, vcy, f_m;
+  vreg_t dty, r3, r4, fy, vcy, f_m;
   logic  is_f4, is_c4;
   always_ff @(posedge clk) begin r3 <= red1q ? ry2 : my2; r4 <= r3; end
   vreg_t ry2, my2; logic red1q;
-  always_ff @(posedge clk) begin ry2 <= ry[e1_]; my2 <= my[e1_]; red1q <= red1; end
+  always_ff @(posedge clk) begin ry2 <= ry[e1_]; my2 <= dot1 ? dty : my[e1_]; red1q <= red1; end
   if (MX) begin : cr
+    vdot4 dt(.sa(sa1), .sb(sb1), .a(a1), .b(b1), .c(d1), .y(dty));
     logic [127:0] hi_;
     vcrypto vc(.clk, .f6(u1.instr[31:26]), .vs1f(u1.instr[19:15]), .w64(1'b0), .d(256'(d1)), .a(256'(a1)), .b(256'(b1)), .y({hi_, vcy}));
   end else begin : nocr
-    assign vcy = '0;
+    assign vcy = '0; assign dty = '0;
   end
   assign is_f4 = u4.op == 6'(VO_FP); assign is_c4 = u4.op == 6'(VO_VC);
   if (FP) begin : fpg
-    // the scalar instruction that does the same to one element
-    logic [31:0] fi; logic [1:0] fm; logic sab, sfd, cvi;
-    wire fc2i = fcv && vs1[2:0] inside {3'd0, 3'd1, 3'd6, 3'd7}, fi2c = fcv && vs1[2:0] inside {3'd2, 3'd3};
+    // the scalar instruction that does the same to one element, in the width the elements are computed in
+    function automatic logic [1:0] ffmt(input logic [1:0] e); return e == 1 ? 2'b10 : e == 2 ? 2'b00 : 2'b01; endfunction
+    localparam int LN = 8;                   // lanes: 8 of 16 bits, 4 of 32 or 2 of 64
+    logic [31:0] fi; logic sab, sfd;
+    wire [1:0]   de = shiftn ? sew[1:0] : we;                                     // destination width
     always_comb begin
-      fm = sew == 3 ? 2'b01 : 2'b00; sab = 0; sfd = 0; cvi = fi2c;
-      fi = {5'b00000, fm, 10'b0, 3'd7, 5'b0, 7'h53};
+      sab = 0; sfd = 0;
+      fi = {5'b00000, ffmt(we), 10'b0, 3'd7, 5'b0, 7'h53};                        // add, also widening
       casez (f6)
-        6'b00_0010: fi[31:27] = 5'b00001;
+        6'b00_0010, 6'b11_0010, 6'b11_0110: fi[31:27] = 5'b00001;
         6'b10_0111: begin fi[31:27] = 5'b00001; sab = 1; end
         6'b00_0100, 6'b00_0110: begin fi[31:27] = 5'b00101; fi[14:12] = {2'b0, f6[1]}; end
         6'b00_1000, 6'b00_1001, 6'b00_1010: begin fi[31:27] = 5'b00100; fi[14:12] = {1'b0, f6[1:0]}; end
@@ -383,42 +431,139 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
         6'b01_1011: begin fi[31:27] = 5'b10100; fi[14:12] = 3'd1; end
         6'b01_1101: begin fi[31:27] = 5'b10100; fi[14:12] = 3'd1; sab = 1; end
         6'b01_1111: begin fi[31:27] = 5'b10100; fi[14:12] = 3'd0; sab = 1; end
-        6'b10_0100: fi[31:27] = 5'b00010;
-        6'b10_1???: begin fi[6:0] = {3'b100, f6[0], f6[1] ^ f6[0], 2'b11}; sab = 1; sfd = !f6[2]; end
+        6'b10_0100, 6'b11_1000: fi[31:27] = 5'b00010;
+        6'b10_1???, 6'b11_11??: begin fi[6:0] = {3'b100, f6[0], f6[1] ^ f6[0], 2'b11}; sab = 1; sfd = !f6[2]; end
         6'b01_0011: begin fi[31:27] = 5'b11100; fi[14:12] = 3'd1; end
-        6'b01_0010: begin fi = {fc2i ? 5'b11000 : 5'b11010, fm, 3'b0, sew == 3, !vs1[0], 5'b0, vs1[2] ? 3'd1 : 3'd7, 5'b0, 7'h53}; end
+        6'b01_0010:                          // integers narrower than 32 bits go through 64
+          if (fc2i) fi = {5'b11000, ffmt(we), 3'b0, de != 2, !vs1[0], 5'b0, vs1[2] ? 3'd1 : 3'd7, 5'b0, 7'h53};
+          else if (fi2c) fi = {5'b11010, ffmt(de), 3'b0, 1'b1, !vs1[0], 5'b0, 3'd7, 5'b0, 7'h53};
+          else fi = {5'b01000, ffmt(de), 3'b0, ffmt(fcw ? sew[1:0] : we), 5'b0, vs1[0] ? 3'd1 : 3'd7, 5'b0, 7'h53};
         default: ;
       endcase
     end
-    logic sab1, sfd1, cvi1, cvs1, d641;
-    always_ff @(posedge clk) begin sab1 <= sab; sfd1 <= sfd; cvi1 <= cvi; cvs1 <= vs1[0]; d641 <= sew == 3; end
-    logic [3:0][63:0] fr; logic [3:0][4:0] ff;
-    for (genvar l = 0; l < 4; l++) begin : ln
+    typedef struct packed {logic sab, sfd, cvi, sg, nbx, clp, odd, neg, nar; logic [1:0] we, sew, de;} fctl_t;
+    fctl_t f1, f2, f3, f4;
+    always_ff @(posedge clk) begin
+      // nbx: the source is one size narrower than its lane; clp: clamp to a small integer; odd: round to odd
+      f1 <= '{sab, sfd, fi2c, vs1[0], fcw && fc2f, fc2i && de < 2, fcv && vs1[2:0] == 3'd5, f6 == 6'h1c, shiftn, we, sew[1:0], de};
+      f2 <= f1; f3 <= f2; f4 <= f3;
+    end
+    function automatic xlen_t box(input xlen_t s, input logic [1:0] e); return e == 1 ? {48'hffff_ffff_ffff, s[15:0]} : e == 2 ? {32'hffff_ffff, s[31:0]} : s; endfunction
+    logic [LN-1:0][63:0] fr, fq; logic [LN-1:0][4:0] ff, fg;
+    for (genvar l = 0; l < LN; l++) begin : ln
       xlen_t A, B, D, fa, fb, fc;
-      function automatic xlen_t pick(input vreg_t s, input logic d64);
-        if (l < 2 && d64) return s[64*(l%2) +: 64];
-        return {32'hffff_ffff, s[32*l +: 32]};
+      function automatic xlen_t pick(input vreg_t s, input logic [1:0] e);        // element l
+        if (l < 2 && e == 3) return s[64*(l%2) +: 64];
+        if (l < 4 && e != 1) return 64'(s[32*(l%4) +: 32]);
+        return 64'(s[16*l +: 16]);
       endfunction
       always_comb begin
-        A = pick(a1, d641); B = pick(b1, d641); D = pick(d1, d641);
-        if (cvi1 && !d641) A = {{32{cvs1 & A[31]}}, A[31:0]};
-        fa = sab1 ? B : A; fb = sab1 ? A : B; fc = D;
-        if (sfd1) begin fb = D; fc = A; end
+        A = pick(a1, f1.we); B = box(pick(b1, f1.we), f1.we); D = box(pick(d1, f1.we), f1.we);
+        if (!f1.cvi) A = box(A, f1.nbx ? f1.sew : f1.we);
+        else if (f1.sg) A = f1.we == 1 ? {{48{A[15]}}, A[15:0]} : f1.we == 2 ? {{32{A[31]}}, A[31:0]} : A;
+        fa = f1.sab ? B : A; fb = f1.sab ? A : B; fc = D;
+        if (f1.sfd) begin fb = D; fc = A; end
       end
       fpipe f(.clk, .rst, .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fr[l]), .fl(ff[l]));
+      always_comb begin
+        logic [63:0] y, hi; logic fits;
+        y = fr[l]; fg[l] = ff[l]; hi = f4.de == 0 ? 64'h7f : 64'h7fff;
+        fits = !f4.sg ? y <= {hi[62:0], 1'b1} : $signed(y) <= $signed(hi) && $signed(y) >= $signed(~hi);
+        if (f4.clp && !fits) begin fg[l] = 5'b10000; y = !f4.sg ? '1 : y[63] ? ~hi : hi; end
+        if (f4.odd) y[0] = y[0] | ff[l][0];
+        fq[l] = y;
+      end
     end
-    wire s64 = u4.vt[5:3] == 3'd3;
     always_comb begin
-      fy = s64 ? {fr[1], fr[0]} : {fr[3][31:0], fr[2][31:0], fr[1][31:0], fr[0][31:0]};
+      fy = '0;
+      if (f4.nar) case (f4.de)               // both halves, the merge takes one
+        0: for (int l = 0; l < 8; l++) begin fy[8*l +: 8] = fq[l][7:0]; fy[64 + 8*l +: 8] = fq[l][7:0]; end
+        1: for (int l = 0; l < 4; l++) begin fy[16*l +: 16] = fq[l][15:0]; fy[64 + 16*l +: 16] = fq[l][15:0]; end
+        default: for (int l = 0; l < 2; l++) begin fy[32*l +: 32] = fq[l][31:0]; fy[64 + 32*l +: 32] = fq[l][31:0]; end
+      endcase else case (f4.we)
+        1: for (int l = 0; l < 8; l++) fy[16*l +: 16] = fq[l][15:0];
+        2: for (int l = 0; l < 4; l++) fy[32*l +: 32] = fq[l][31:0];
+        default: for (int l = 0; l < 2; l++) fy[64*l +: 64] = fq[l];
+      endcase
       f_m = '0; fl4 = '0;
-      for (int l = 0; l < 4; l++) begin
+      for (int l = 0; l < LN; l++) begin
         logic [7:0] e;
-        e = c4.base + 8'(l); f_m[l] = fr[l][0] ^ (u4.instr[31:26] == 6'h1c);
-        if (is_f4 && (l < 2 || !s64) && e < vl4 && (!c4.um || m4_[e[6:0]])) fl4 |= ff[l];
+        e = c4.base + 8'(l); f_m[l] = fr[l][0] ^ f4.neg;
+        if (is_f4 && l < (16 >> f4.we) && e < vl4 && (!c4.um || m4_[e[6:0]])) fl4 |= fg[l];
       end
     end
   end else begin : nofp
     assign fy = '0; assign f_m = '0; assign fl4 = '0;
   end
   vmerge mg4(.en(v4), .c(c4), .vl(vl4), .v0(m4_), .old(d4), .r(is_f4 ? fy : is_c4 ? vcy : r4), .m(f_m), .y(y4));
+endmodule
+
+// Floating-point reductions, in element order, so the result does not depend on how a vector is split.  Four can be under way:
+// they take turns in one adder of four stages, so each adds an element every four cycles.
+module vfred import ooo_pkg::*; (
+  input  logic        clk, rst,
+  input  logic [2:0]  frm,
+  input  logic        flush_all,
+  input  redir_kill_t kill,
+  input  logic        v,                     // operand read; only when there is room
+  input  uop_t        u,
+  input  vreg_t       s1, s2, od, v0,
+  input  logic [7:0]  vl,
+  output logic [2:0]  n,                     // how many are under way
+  output logic        done,
+  output uop_t        du,
+  output vreg_t       y,
+  output logic [4:0]  fl
+);
+  // r: the adder knows the operation; f: a result is on its way; z: vl is 0; w: widening; e: log2 bytes of a source element
+  typedef struct packed {logic b, r, f, z, w; uop_t u; logic [1:0] e; vreg_t s, d; logic [7:0] act; xlen_t acc; logic [4:0] fl;} ctx_t;
+  ctx_t c [4];
+  logic [1:0] t;                             // whose operands go in; the next one's operation is decoded and its last result arrives
+  wire  [1:0] tn = t + 2'd1;
+  always_ff @(posedge clk) t <= rst ? 2'd0 : tn;
+  function automatic logic dead(input robid_t r); return flush_all || (kill.valid && younger(r, kill.rob)); endfunction
+  function automatic logic [1:0] ffmt(input logic [1:0] e); return e == 1 ? 2'b10 : e == 2 ? 2'b00 : 2'b01; endfunction
+  function automatic xlen_t box(input xlen_t x, input logic [1:0] e); return e == 1 ? {48'hffff_ffff_ffff, x[15:0]} : e == 2 ? {32'hffff_ffff, x[31:0]} : x; endfunction
+  function automatic xlen_t f2w(input xlen_t x, input logic s32);              // to twice the width, exactly
+    logic [10:0] ex; logic [22:0] f; logic [4:0] lz;
+    f = s32 ? x[22:0] : {x[9:0], 13'b0}; ex = s32 ? 11'(x[30:23]) : 11'(x[14:10]); lz = 0;
+    for (int k = 0; k < 23; k++) if (f[k]) lz = 5'(22 - k);
+    if (ex == (s32 ? 11'hff : 11'h1f)) ex = s32 ? 11'h7ff : 11'hff;
+    else if (ex != 0) ex = ex + (s32 ? 11'd896 : 11'd112);
+    else if (f != 0) begin ex = (s32 ? 11'd896 : 11'd112) - 11'(lz); f = f << (lz + 5'd1); end
+    return s32 ? {x[31], ex, f, 29'b0} : {32'hffff_ffff, x[15], ex[7:0], f};
+  endfunction
+  wire [5:0]  op = c[tn].u.instr[31:26];
+  wire        mm = !op[5] && op[2];                                            // minimum or maximum
+  wire [1:0]  en = c[tn].e + 2'(c[tn].w), ed = c[t].e + 2'(c[t].w);
+  wire [31:0] fi = {mm ? 5'b00101 : 5'b00000, ffmt(en), 10'b0, mm ? {2'b0, op[1]} : 3'd7, 5'b0, 7'h53};
+  xlen_t      el, fy; logic [4:0] ff; logic [2:0] k; logic go;
+  always_comb begin
+    k = '0; for (int j = 7; j >= 0; j--) if (c[t].act[j]) k = 3'(j);
+    el = c[t].e == 1 ? 64'(c[t].s[16*k +: 16]) : c[t].e == 2 ? 64'(c[t].s[32*k[1:0] +: 32]) : c[t].s[64*k[0] +: 64];
+    go = c[t].b && c[t].r && c[t].act != 0;
+    done = c[t].b && c[t].act == 0 && !dead(c[t].u.rob);
+    du = c[t].u; fl = c[t].fl;
+    y = c[t].u.vta && !c[t].z ? '1 : c[t].d;
+    if (!c[t].z) case (ed) 1: y[15:0] = c[t].acc[15:0]; 2: y[31:0] = c[t].acc[31:0]; default: y[63:0] = c[t].acc; endcase
+    n = '0; for (int j = 0; j < 4; j++) n += 3'(c[j].b);
+  end
+  fpipe f(.clk, .rst, .frm, .instr(fi), .a(box(c[t].acc, ed)), .b(c[t].w ? f2w(el, c[t].e[1]) : box(el, c[t].e)), .c('0), .y(fy), .fl(ff));
+  always_ff @(posedge clk) begin
+    if (c[tn].f) begin c[tn].acc <= fy; c[tn].fl <= c[tn].fl | ff; c[tn].f <= 0; end
+    if (c[tn].b) c[tn].r <= 1;
+    if (go) begin c[t].act[k] <= 0; c[t].f <= 1; end
+    if (done) c[t].b <= 0;
+    for (int j = 0; j < 4; j++) if (rst || dead(c[j].u.rob)) begin c[j].b <= 0; c[j].f <= 0; end
+    if (v && !rst) begin
+      logic [1:0] j, e; ctx_t x;
+      j = 0; for (int q = 3; q >= 0; q--) if (!c[q].b) j = 2'(q);
+      e = u.vt[4:3]; x = '0; x.b = 1; x.u = u; x.e = e; x.w = u.instr[31:30] == 2'b11; x.s = s2; x.d = od; x.acc = s1[63:0]; x.z = vl == 0;
+      for (int q = 0; q < 8; q++) begin
+        logic [7:0] g; g = (8'(u.vk) << (3'd4 - 3'(e))) + 8'(q);
+        x.act[q] = q < (16 >> e) && g < vl && (u.instr[25] || v0[g[6:0]]);
+      end
+      c[j] <= x;
+    end
+  end
 endmodule

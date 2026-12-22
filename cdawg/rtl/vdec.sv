@@ -6,6 +6,7 @@ module vdec import ooo_pkg::*; (
   input  logic [7:0]  vt,                    // vtype before this instruction
   input  logic        vill,
   input  logic        von, fon, slow,        // slow: send everything to the serial unit
+  input  logic        don,                   // the draft dot-product instructions are enabled
   input  logic        und,                   // leave agnostic elements undisturbed
   input  logic [2:0]  frm,
   output logic        fast,
@@ -26,15 +27,17 @@ module vdec import ooo_pkg::*; (
   wire vec    = u.fu == FU_SYS && sysop_t'(u.op[3:0]) == S_VEC;
   wire one    = lm <= 0;                     // at most one register
   wire xd     = mvxs | cpop | first;
-  wire shiftn = opi && f6 inside {6'h2c, 6'h2d};
+  wire shiftn = (opi && f6 inside {6'h2c, 6'h2d}) || fcn;                      // two source registers to one
   wire perm   = (gath | slup | sldn | sl1u | sl1d) && one;
-  wire mul    = opm && (f6 inside {[6'h24:6'h27], 6'h29, 6'h2b, 6'h2d, 6'h2f, 6'h38, [6'h3a:6'h3f]});
-  wire mac    = (opm && f6 inside {6'h29, 6'h2b, 6'h2d, 6'h2f, [6'h3c:6'h3f]}) || (opf && f6[5:3] == 3'b101);
+  wire mul    = opm && (f6 inside {[6'h24:6'h27], 6'h29, 6'h2b, 6'h2d, 6'h2f, 6'h38, [6'h3a:6'h3f]}) || dot4;
+  wire mac    = dot4 || (opm && f6 inside {6'h29, 6'h2b, 6'h2d, 6'h2f, [6'h3c:6'h3f]}) || (opf && (f6[5:3] == 3'b101 || f6[5:2] == 4'b1111));
   wire isld   = i[6:0] == 7'h07;
-  wire fpf    = fpu && sew >= 2 && !(widen | w2 | red | (fun1 && vs1 != 5'h10) | (f6 inside {6'h20, 6'h21}));
+  wire fpf    = fpu && !(red | (fun1 && vs1 != 5'h10) | (f6 inside {6'h20, 6'h21}));
   wire alu    = (opi && (f6 inside {6'h00, [6'h01:6'h07], [6'h09:6'h0b], 6'h14, 6'h15, 6'h17, [6'h18:6'h1f], 6'h25, 6'h28, 6'h29, 6'h35}))
-              || (opm && f6 inside {[6'h30:6'h37]}) || ext || bb1 || vid || (merge && sew >= 2) || shiftn || mvnr || mvsx;
-  wire redf   = redi && opm && (one || !ov(vd, 4'd1, vs2, grp(lm)));
+              || (opm && f6 inside {[6'h30:6'h37]}) || ext || bb1 || vid || merge || (shiftn && opi) || mvnr || mvsx;
+  // later parts must still find their elements and the mask after the first has written vd
+  wire redk   = one || !((ov(vd, 4'd1, vs2, grp(lm)) && vd != vs2) || (!vm && vd == 0));     // vd == vs2 is safe: only the first part reads it
+  wire redf   = redi && opm && redk, fred = fpu && red && redk;
   wire vc     = isvc && !eg256;
   wire unitf  = ismem && unit && (whole || (nf == 0 && !vlm && !fof));
   logic nold;
@@ -53,9 +56,9 @@ module vdec import ooo_pkg::*; (
         fast = 1; n = whole ? 4'(nf) + 4'd1 : grp(mm); if (whole) b.rs5 = '0;
         b.fu = isld ? FU_LD : FU_ST; b.rdv = isld; if (isld) b.rd = 7'd64 + 7'(vd); else b.rs2 = 7'd64 + 7'(vd); nold = whole || (b.vta && (vm || b.vma));
         b.vlst = 1;
-      end else if (ok && !ismem && (alu | perm | mul | fpf | redf | vc | (cmp && opi) | mlog | xd | (merge && opi))) begin
+      end else if (ok && !ismem && (alu | perm | mul | fpf | fred | redf | vc | (cmp && opi) | mlog | xd | (merge && opi))) begin
         fast = 1; b.fu = FU_V;
-        b.op = 6'(vc ? VO_VC : fpf ? VO_FP : mul ? VO_MUL : redf ? VO_RED : (perm | xd) ? VO_PRM : VO_ALU);
+        b.op = 6'(vc ? VO_VC : fpf ? VO_FP : fred ? VO_FRED : mul ? VO_MUL : redf ? VO_RED : (perm | xd) ? VO_PRM : VO_ALU);
         n = mvnr ? 4'(vs1[2:0]) + 4'd1 : (mlog | xd | mvsx) ? 4'd1 : (widen | shiftn) ? (lm < 0 ? 4'd1 : 4'd2 << lm[1:0]) : grp(lm);
         d0 = maskd | red; rd1 = red;
         if (widen) begin h1 = 1; h2 = 2'(!w2); end

@@ -42,8 +42,19 @@ def one():
     elif k < .33: p(f" {R.choice(['vmseq', 'vmsltu', 'vmsle', 'vmsne'])}.vv v0, v{a}, v{b}{mk}")
     elif k < .36: p(f" {R.choice(['vmand', 'vmxor', 'vmnor', 'vmorn'])}.mm v{R.choice([0, 0, d])}, v{a}, v{b}")
     elif k < .40: p(f" vmerge.vvm v{d}, v{a}, v{b}, v0") if R.random() < .5 else p(f" {R.choice(['vmv.v.i v%d, %d' % (d, R.randrange(-16, 16)), 'vmv.v.x v%d, s5' % d, 'vid.v v%d%s' % (d, mk), 'vmv.s.x v%d, s4' % d])}")
-    elif k < .46 and t.e >= 2:
-        if R.random() < .5: p(f" {R.choice(FF)}.vv v{d}, v{a}, v{b}{mk}")
+    elif k < .46 and t.e >= 1:
+        q = R.random()
+        if q < .25 and t.e < 3 and t.m < 3:                              # widening, and narrowing again
+            w = dst(t.m + 1); a = b = 0
+            while a == 0 or (w <= a < w + (2 << max(0, t.m))): a = g()
+            while b == 0 or (w <= b < w + (2 << max(0, t.m))): b = g()
+            p(f" {R.choice(['vfwadd.vv', 'vfwsub.vv', 'vfwmul.vv', 'vfwmacc.vv', 'vfwnmacc.vv', 'vfwmsac.vv', 'vfwnmsac.vv'])} v{w}, v{a}, v{b}{mk}") if R.random() < .6 else p(f" {R.choice(['vfwcvt.f.f.v', 'vfwcvt.x.f.v', 'vfwcvt.rtz.xu.f.v', 'vfwcvt.f.x.v', 'vfwcvt.f.xu.v'])} v{w}, v{a}{mk}")
+            if R.random() < .5: p(f" {R.choice(['vfncvt.f.f.w', 'vfncvt.rod.f.f.w', 'vfncvt.x.f.w', 'vfncvt.rtz.xu.f.w', 'vfncvt.f.x.w', 'vfncvt.f.xu.w'])} v{a}, v{w}")
+        elif q < .35: p(f" {R.choice(['vfcvt.x.f.v', 'vfcvt.xu.f.v', 'vfcvt.rtz.x.f.v', 'vfcvt.f.x.v', 'vfcvt.f.xu.v', 'vfclass.v'])} v{d}, v{a}{mk}")
+        elif q < .5:
+            r = R.randrange(1 if R.random() < .7 else 0, 32) if R.random() < .8 else 0
+            p(f" {R.choice(['vfredusum', 'vfredosum', 'vfredmin', 'vfredmax'] + ['vfwredusum', 'vfwredosum'] * (t.e < 3))}.vs v{r}, v{a}, v{R.randrange(1, 32)}{mk}")
+        elif q < .75: p(f" {R.choice(FF)}.vv v{d}, v{a}, v{b}{mk}")
         else: p(f" {R.choice(FMA)}.vv v{d}, v{a}, v{b}{mk}")
         if R.random() < .15: p(f" frflags t1; add s5, s5, t1")
     elif k < .5 and t.e < 3 and t.m < 3:
@@ -53,7 +64,7 @@ def one():
         p(f" {R.choice(['vwaddu.vv', 'vwadd.vv', 'vwsub.vv', 'vwmul.vv', 'vwmaccu.vv', 'vwmacc.vv', 'vwmaccsu.vv'])} v{w}, v{a}, v{b}{mk}")
         if R.random() < .5: p(f" vnsrl.wi v{a}, v{w}, {R.randrange(16)}")
     elif k < .53 and t.m <= 0 and d != a and d != b: p(f" {R.choice(['vrgather.vv v%d, v%d, v%d' % (d, a, b), 'vslideup.vi v%d, v%d, %d' % (d, a, R.randrange(9)), 'vslidedown.vi v%d, v%d, %d' % (d, a, R.randrange(9)), 'vslide1down.vx v%d, v%d, s5' % (d, a), 'vslide1up.vx v%d, v%d, s5' % (d, a)])}{mk}")
-    elif k < .57: p(f" {R.choice(['vredsum', 'vredmaxu', 'vredmin', 'vredxor'])}.vs v{R.randrange(1, 32)}, v{a}, v{R.randrange(1, 32)}{mk}")
+    elif k < .57: p(f" {R.choice(['vredsum', 'vredmaxu', 'vredmin', 'vredxor'])}.vs v{R.choice([0, R.randrange(1, 32)])}, v{a}, v{R.randrange(1, 32)}{mk}")
     elif k < .62: p(f" {R.choice(['vmv.x.s a4, v%d' % a, 'vcpop.m a4, v%d%s' % (a, mk), 'vfirst.m a4, v%d%s' % (a, mk)])}; add s5, s5, a4")
     elif k < .65: p(f" {R.choice(SER)} v{d}, v{a}, v{b}{mk}")
     elif k < .87:                                                        # memory
