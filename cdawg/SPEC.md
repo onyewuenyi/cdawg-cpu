@@ -58,6 +58,17 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 - **Zabha, Zicfilp and Zicfiss are not mandatory in RVA23**; the profile lists them as development options.
 - **Clock-dependent targets** (3-cycle L0, power gating) mean nothing until the design is synthesized.
 
+## What the measurements say
+
+Dispatch slots on CoreMark (`+stats`): 41% commit; 22% are lost to a full memory scheduler, 13% to mispredicted paths and the
+refill after them, 12% to fetch bandwidth, 6% to a full integer scheduler, 3% to a full ROB, 2% to the instruction cache. This
+is one small benchmark, so check others before sizing anything by it.
+
+- Waking a load's dependents before the hit is confirmed: 182,797 to 163,707 cycles with the queue unchanged at 48 entries.
+- Memory scheduler of 32 / 48 / 64 / 96 entries: 167,811 / 163,707 / 158,919 / 153,327 cycles. Not enlarged: the scheduler is
+  already one of the deepest blocks, so it should be split per port first.
+- Wider decode is not justified until those losses are smaller.
+
 ## Order of work
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.

@@ -20,13 +20,21 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
     for (int p = 0; p < NP; p++) begin
       hit[p] = 1; pf[p] = 0; af[p] = 0; pa[p] = va[p];
       if (en[p] && ctx.on) begin
-        tlbe_t m; logic found, canon;
-        m = '0; found = 0;
+        tlbe_t m; logic found, canon; logic [N-1:0] mt, lo; tlbe_t [N-1:0] t;
+        m = '0; found = 0; mt = '0; lo = '0; t = '0;
         canon = ctx.mode == 2'd0 ? (&va[p][63:38] || !(|va[p][63:38])) : ctx.mode == 2'd1 ? (&va[p][63:47] || !(|va[p][63:47]))
                                                                        : (&va[p][63:56] || !(|va[p][63:56]));
         if (!canon) pf[p] = 1;
         else begin
-          for (int i = 0; i < N; i++) if (e[i].v && (e[i].g || e[i].asid == ctx.asid) && ((e[i].vpn ^ va[p][56:12]) & ~vmask(e[i].lvl, e[i].nap)) == '0) begin m = e[i]; found = 1; end
+          for (int i = 0; i < N; i++)
+            mt[i] = e[i].v && (e[i].g || e[i].asid == ctx.asid) && ((e[i].vpn ^ va[p][56:12]) & ~vmask(e[i].lvl, e[i].nap)) == '0;
+          lo = mt;                                               // lo[i]: a match at i or below, in log2(N) steps
+          for (int k = 1; k < N; k = k * 2) lo |= lo << k;
+          mt &= ~(lo << 1);                                      // first match only, then an AND-OR read
+          found = lo[N-1];
+          for (int i = 0; i < N; i++) t[i] = e[i] & {$bits(tlbe_t){mt[i]}};
+          for (int k = N/2; k > 0; k = k / 2) for (int i = 0; i < k; i++) t[i] |= t[i+k];     // balanced OR tree
+          m = t[0];
           hit[p] = found;
           if (found) begin
             pa[p] = {8'b0, (m.ppn & ~44'(vmask(m.lvl, m.nap))) | (va[p][55:12] & 44'(vmask(m.lvl, m.nap))), va[p][11:0]};

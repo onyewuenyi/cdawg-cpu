@@ -62,7 +62,8 @@ package ooo_pkg;
   typedef struct packed {logic v, va_v; logic [44:0] vpn; logic as_v; logic [15:0] asid;} tlbf_t;
   typedef struct packed {logic on; logic [1:0] prv; logic sum, mxr; logic [1:0] mode; logic [15:0] asid;} vctx_t;   // mode: Sv39, Sv48, Sv57
   function automatic logic [44:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
-    return nap ? 45'hf : (45'd1 << (6'(lvl) * 6'd9)) - 45'd1;
+    // spelled out: computing it with a subtraction puts a 45-bit carry chain in every TLB lookup
+    return nap ? 45'hf : {9'b0, {9{lvl > 3'd3}}, {9{lvl > 3'd2}}, {9{lvl > 3'd1}}, {9{lvl > 3'd0}}};
   endfunction
 
   // physical memory protection: 16 entries with 64-byte grain, so one check covers any access within a cache line

@@ -162,6 +162,8 @@ module core import ooo_pkg::*; import cvw::*; (
   localparam int NI = 5;                   // ALU0/BR ALU1/BR ALU2 ALU3/MUL DIV
   localparam int NW = NALU + 1 + 1 + (NLD + 1) + NFP + 1 + 1;
   logic  [NW-1:0]       wk_v;
+  logic  [NLD-1:0]      sp_v, sp_bad;
+  preg_t [NLD-1:0]      sp_p, sp_bp;
   preg_t [NW-1:0]       wk_p;
   logic  [DW-1:0]       er1, er2, er3, ev_i, ev_m, ev_s, ev_f;
   logic  [DW-1:0][NFP:0]  ep_f;
@@ -203,16 +205,16 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NLD:0]     ld_block;
   logic             div_ok;
   iq #(.N(64), .NP(NI), .NW(NW)) iqi(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3('1),
-    .enq_ports(ep_i), .ready(iqi_rdy), .wk_v, .wk_p, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
+    .enq_ports(ep_i), .ready(iqi_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
   iq #(.N(48), .NP(NLD+1), .NW(NW)) iqm(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r1(em1), .enq_r2('1), .enq_r3('1),
-    .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
+    .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
   iq #(.N(32), .NP(NSTD), .NW(NW)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r1(es1), .enq_r2('1), .enq_r3('1),
-    .enq_ports(ep_s), .ready(iqs_rdy), .wk_v, .wk_p, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
+    .enq_ports(ep_s), .ready(iqs_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
 
   logic [NFP:0]     fs_v;  uop_t [NFP:0]    fs_u;
   logic             fdiv_ok;
   iq #(.N(48), .NP(NFP+1), .NW(NW)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_f), .enq(ru), .enq_r1(er1), .enq_r2(er2), .enq_r3(er3),
-    .enq_ports(ep_f), .ready(iqf_rdy), .wk_v, .wk_p, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
+    .enq_ports(ep_f), .ready(iqf_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
 
   function automatic logic dead(input robid_t r); return cf || (kill.valid && younger(r, kill.rob)); endfunction
 
@@ -332,7 +334,7 @@ module core import ooo_pkg::*; import cvw::*; (
   end
   lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .sq_tail,
     .rl_v(rm_v[NLD-1:0]), .rl(rm[NLD-1:0]), .rl_a(rv[2*NI +: NLD]), .rs_v(rm_v[NLD]), .rs(rm[NLD]), .rs_a(rv[2*NI+NLD]),
-    .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
+    .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .sp_v, .sp_p, .sp_bad, .sp_bp, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
     .tlb_fill(dw_fill), .walk_busy(dw_busy), .tlb_e, .walk_v(dw_v), .walk_va(dw_va), .pw_v, .pw_pa, .pw_ack, .pw_d,
     .viol_v, .viol_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(sysop_t'(hu.op[3:0])), .ns_f5(hu.instr[31:27]),
     .ns_size(hu.msize), .ns_addr(sa), .ns_wd(sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .clean_v, .clean_done, .sq_idle, .io_busy,

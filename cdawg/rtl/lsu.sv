@@ -30,6 +30,8 @@ module lsu import ooo_pkg::*; (
   output logic [NLD:0]       wb_rdv,
   output preg_t [NLD:0]      wb_p,
   output xlen_t [NLD:0]      wb_d,
+  output logic [NLD-1:0]     sp_v, sp_bad,          // early wake-up, and its failure one cycle later
+  output preg_t [NLD-1:0]    sp_p, sp_bp,
   output robid_t [NLD:0]     wb_rob,
   output logic               sta_v,
   output robid_t             sta_rob,
@@ -414,6 +416,8 @@ module lsu import ooo_pkg::*; (
       wb_v[p]   = m1[p].v && m_st[p] == L_DONE && !m_flt[p] && !dead(m1[p].rob);
       wb_rdv[p] = m1[p].rdv; wb_p[p] = m1[p].pd; wb_rob[p] = m1[p].rob;
       wb_d[p]   = ext(m_d[p], m1[p].size, m1[p].uns);
+      sp_v[p]   = ag[p].v && ag[p].rdv; sp_p[p] = ag[p].pd;
+      sp_bad[p] = m1[p].v && m1[p].rdv && !wb_v[p]; sp_bp[p] = m1[p].pd;
       lx_v[p]   = m1[p].v && m_flt[p] && !dead(m1[p].rob);
       lx_rob[p] = m1[p].rob; lx_tval[p] = m_tval[p]; lx_pf[p] = m_pf[p];
     end

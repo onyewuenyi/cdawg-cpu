@@ -11,6 +11,9 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
   output logic                    ready,                 // room for a full group
   input  logic [NW-1:0]           wk_v,
   input  preg_t [NW-1:0]          wk_p,
+  // a load about to look up the cache wakes its dependents early; if it then gives no data they are held back
+  input  logic [NLD-1:0]          sp_v, sp_bad,          // sp_bad: the load woken for in the previous cycle has no data
+  input  preg_t [NLD-1:0]         sp_p, sp_bp,
   input  logic [NP-1:0]           port_ok,
   output logic [NP-1:0]           iss_v,
   output uop_t [NP-1:0]           iss
@@ -20,7 +23,18 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
   logic [N-1:0] older [N];                 // older[i][j]: j entered before i
   logic [NP-1:0] ports [N];
   logic [N-1:0] sel [NP];
+  logic [N-1:0] b1, b2, b3;                // operand was promised but did not arrive
   logic [$clog2(N):0] cnt;
+
+  always_comb begin
+    b1 = '0; b2 = '0; b3 = '0;
+    for (int i = 0; i < N; i++) for (int w = 0; w < NLD; w++) if (sp_bad[w]) begin
+      if (sp_bp[w] == q[i].ps1) b1[i] = 1;
+      if (sp_bp[w] == q[i].ps2) b2[i] = 1;
+      if (sp_bp[w] == q[i].ps3) b3[i] = 1;
+    end
+  end
+  wire [N-1:0] bad = b1 | b2 | b3;
 
   always_comb begin
     logic [N-1:0] c, taken;
@@ -32,6 +46,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
         for (int i = 0; i < N; i++)
           if (c[i] && (older[i] & c) == '0) begin sel[p][i] = 1; iss[p] = q[i]; end
       taken |= sel[p];
+      if (|(sel[p] & bad)) begin iss_v[p] = 0; sel[p] = '0; end       // late cancel: it stays in the queue
     end
     cnt = '0;
     for (int i = 0; i < N; i++) cnt += ($clog2(N)+1)'(v[i]);
@@ -43,6 +58,14 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9) 
     nv = v;
     for (int p = 0; p < NP; p++) nv &= ~sel[p];
     for (int i = 0; i < N; i++) begin
+      if (b1[i]) r1[i] <= 0;
+      if (b2[i]) r2[i] <= 0;
+      if (b3[i]) r3[i] <= 0;
+      for (int w = 0; w < NLD; w++) if (sp_v[w]) begin
+        if (sp_p[w] == q[i].ps1) r1[i] <= 1;
+        if (sp_p[w] == q[i].ps2) r2[i] <= 1;
+        if (sp_p[w] == q[i].ps3) r3[i] <= 1;
+      end
       for (int w = 0; w < NW; w++) if (wk_v[w]) begin
         if (wk_p[w] == q[i].ps1) r1[i] <= 1;
         if (wk_p[w] == q[i].ps2) r2[i] <= 1;

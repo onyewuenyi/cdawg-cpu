@@ -43,7 +43,9 @@ taken from the RTL, so those are covered only by the architecture tests.
 
 ## Known limits
 
-- **Never synthesized.** Everything measured is per clock. Several paths are written for clarity, not frequency: next-fetch
+- **No clock estimate.** Everything measured is per clock. Yosys has been used only for relative logic depth (levels of 6-input
+  LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, 48-entry 3-port scheduler 44.
+  The load cycle does translation, tag match, store-queue search and data selection together, so it is certainly longer. Several paths are written for clarity, not frequency: next-fetch
   selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
 - Linux has not been booted.
 - No Svadu or Svpbmt.
