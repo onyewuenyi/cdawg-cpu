@@ -1,16 +1,16 @@
 # CDAWG target specification and status
 
-The target is the "P870+" v2.0 feature list. This page compares it with the RTL as of 2026-12-21.
+The target is the "P870+" v2.0 feature list. This page compares it with the RTL as of 2026-12-22.
 Status: **done**, **part** (exists, smaller or simpler than the target), **todo**, **blocked** (no stable definition or tools).
 
 ## Core
 
 | Target | Now | Status |
 |---|---|---|
-| 48-byte fetch, 8-wide decode/rename | 32-byte, 6-wide | part |
+| 48-byte fetch, 8-wide decode/rename | up to 64-byte, 6-wide | part |
 | 8-wide retire | 8-wide | done |
 | 384-entry fused ROB (1,536 only if every entry holds four instructions) | 256 entries, no fusion | part |
-| 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, indirect targets from the BTB only | part |
+| 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, 1,024-entry indirect predictor | part |
 | 2K-op micro-op cache, loop streaming | - | todo |
 | Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | - | todo |
 | Move and zero elimination, stack-pointer tracking | - | todo |

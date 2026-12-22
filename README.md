@@ -1,5 +1,32 @@
 [![Installation CI](https://github.com/openhwfoundation/cvw/actions/workflows/install.yml/badge.svg?branch=main)](https://github.com/openhwfoundation/cvw/actions/workflows/install.yml)
 
+# cdawg-cpu
+
+A fork of [CORE-V-Wally](https://github.com/openhwfoundation/cvw) that adds **CDAWG**, a superscalar out-of-order RV64 core, in
+[`cdawg/`](cdawg/README.md). Wally's own 5-stage core is still here and unchanged by default; its documentation follows below.
+
+|                                      | Wally rv64gc | CDAWG small  | CDAWG big    |
+| ------------------------------------ | ------------ | ------------ | ------------ |
+| Pipeline                             | 5-stage, in order | out of order | out of order |
+| Decode width                         | 1            | 3            | 6            |
+| Reorder buffer entries               | -            | 64           | 256          |
+| CoreMark cycles (2 iterations)       | 482,759      | 198,462      | 154,439      |
+| CoreMark/MHz                         | 4.1          | 10.1         | 13.0         |
+
+All three ran the same program in Verilator. These are short simulated runs, not official CoreMark scores, and each core has its own
+simulated memory system. They compare work per clock only: CDAWG's clock speed, area and power have not been measured.
+
+**Working:** RV64GC with Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb and Zicond; M, S and U modes; Sv39, Sv48 and Sv57 virtual memory; 16 PMP
+entries. Both sizes pass all 1,132 RISC-V architecture tests built for this core, and every instruction is also checked against an
+independent model while randomly generated programs run.
+
+**Not yet:** Linux has not been booted on CDAWG, and it is not connected to Wally's peripherals, so it runs only in simulation. The
+vector and hypervisor extensions and multiple cores are planned.
+
+Start with [cdawg/README.md](cdawg/README.md) to build and run it, and [cdawg/SPEC.md](cdawg/SPEC.md) for status, measurements and
+the roadmap. The fork also adds an optional TAGE branch predictor to Wally (configurations `tage_rv64gc` and `tage_rv32gc`; the
+second has not been simulated).
+
 # core-v-wally
 
 Wally is a 5-stage pipelined processor configurable to support up through the RVA22 profile, including virtual memory, PMP, and the various privileged modes and CSRs. The rv64gc configuration supports:

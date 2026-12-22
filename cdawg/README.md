@@ -3,6 +3,9 @@
 A superscalar, out-of-order RV64 core that lives beside CORE-V-Wally's 5-stage pipeline. Wally itself is
 unchanged except for an optional TAGE predictor (`BPRED_TYPE = BP_TAGE`, configurations `tage_rv64gc` and `tage_rv32gc`).
 
+CoreMark takes 154,439 cycles, against 482,759 on Wally's rv64gc running the same program. The table describes the default (big)
+core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
+
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm (counters read zero), Zifencei, Sstc,
 M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
 
@@ -12,11 +15,11 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Mi
 
 | | |
 |---|---|
-| Fetch | 32 bytes/cycle, 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
-| Prediction | 4 branches per block: 4K-entry BTB, 6-table TAGE on a 200-bit path history, 32-entry return stack |
+| Fetch | up to 64 bytes/cycle (one line), 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
+| Prediction | 4 branches per 32-byte block: 4K-entry BTB, 6-table TAGE on a 200-bit path history, 2-table history-based indirect-jump predictor, 32-entry return stack |
 | Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery) |
 | Window | 256-entry reorder buffer, 128 loads, 64 stores, 8-wide commit |
-| Schedulers | 64 integer, 48 memory, 32 store-data, 48 floating-point, oldest-ready-first |
+| Schedulers | one queue per port: 24 entries for each of 5 integer ports, 32 for each of 3 memory ports; shared queues of 32 for store data and 48 for floating point; oldest ready first; dependents of a load are woken before its hit is confirmed |
 | Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads, 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |
 | Memory | speculative loads with violation detection and a wait predictor, store forwarding |
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker |
@@ -47,8 +50,8 @@ taken from the RTL, so those are covered only by the architecture tests.
 
 - **No clock estimate.** Everything measured is per clock. Yosys has been used only for relative logic depth (levels of 6-input
   LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, one 32-entry scheduler queue 20.
-  The load cycle does translation, tag match, store-queue search and data selection together, so it is certainly longer. Several paths are written for clarity, not frequency: next-fetch
-  selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
+  The load cycle does translation, tag match, store-queue search and data selection together, so it is probably longer.
+  Several paths are written for clarity, not frequency: next-fetch selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
 - Fetch covers one 64-byte line per cycle, so a tight loop that straddles two lines still takes two fetches per iteration.
 - Linux has not been booted.
 - No Svadu or Svpbmt.
