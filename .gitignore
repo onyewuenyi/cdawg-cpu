@@ -185,3 +185,6 @@ external
 config/deriv
 sim/slack-notifier/slack-webhook-url.txt
 sim/*/testlists/
+
+# tools installed for this checkout (see cdawg/SESSIONS.md)
+.toolchain/

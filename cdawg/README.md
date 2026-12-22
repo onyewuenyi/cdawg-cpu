@@ -28,6 +28,8 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Mi
 
 ## Use
 
+Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md).
+
     git submodule update --init ../addins/berkeley-softfloat-3   # used by the checking model
     source ../cdawg-env.sh
     make                         # build the simulator (Verilator)

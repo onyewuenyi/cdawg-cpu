@@ -6,6 +6,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 CORE-V-Wally (cvw) is a configurable, 5-stage pipelined RISC-V processor written in SystemVerilog. It supports RV32/RV64 with virtually all standard ISA extensions (A, B, C, D, F, M, Q, Zk*, etc.), virtual memory, PMP, and standard RISC-V peripherals. It passes the RISC-V Arch Tests and boots Linux.
 
+## This fork: the CDAWG core
+
+This fork adds an out-of-order RV64 core in `cdawg/`. The rest of this file describes CORE-V-Wally, which it sits beside. For work on
+CDAWG, read `cdawg/README.md` (build and test) and `cdawg/SPEC.md` (status and order of work).
+
+**Local or cloud session:** on macOS, use `source cdawg-env.sh` in place of `setup.sh`. A cloud (Linux) session has to install its
+own tools and submodules first. See `cdawg/SESSIONS.md` for both, and for the Linux boot.
+
+Rules for CDAWG work, in any session:
+- Push to `origin cdawg-ooo` as each step passes its tests. Ask before updating `main`. Never push to OpenHW's repository.
+- Commit with the owner's GitHub no-reply address, never a personal one.
+- Measure the stall breakdown (`+stats`) before and after a performance change, and do not widen a stage that the one before it
+  cannot feed.
+- Use one session at a time on `cdawg-ooo`, and pull before starting.
+
 ## Environment Setup
 
 Before doing anything, source the setup script (required every session):
