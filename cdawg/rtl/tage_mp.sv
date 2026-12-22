@@ -8,7 +8,7 @@ module tage_mp import ooo_pkg::*; (
   input  logic             clk, rst,
   input  logic [63:0]      rpc,                // block to predict next cycle
   input  hist_t            rhist,
-  output logic [NS-1:0]    pred,
+  output logic [1:0][NS-1:0] pred,           // [1]: the other half of the line, when rpc is the lower half
   input  logic             uv,                 // train one branch
   input  logic [63:0]      upc,
   input  hist_t            uhist,
@@ -37,29 +37,32 @@ module tage_mp import ooo_pkg::*; (
 
   logic [E-1:0]   tab [NT][NS << IDX];
   logic [1:0]     base [NS << BIDX];
-  logic [IDX-1:0] ri [NT], ui [NT];
-  logic [TAG-1:0] rt [NT], ut [NT];
-  logic [BIDX-1:0] rb;
+  // the two halves of a line differ only in the lowest index bit, so two single-ported banks can serve both
+  logic [IDX-1:0] ri [2][NT], ui [NT];
+  logic [TAG-1:0] rt [2][NT], ut [NT];
+  logic [BIDX-1:0] rb [2];
   logic [3:0]     usealt;
   logic [7:0]     lfsr;
 
   always_ff @(posedge clk) begin
-    for (int t = 0; t < NT; t++) begin ri[t] <= fidx(rpc, rhist, t); rt[t] <= ftag(rpc, rhist, t); end
-    rb <= rpc[5 +: BIDX];
+    for (int k = 0; k < 2; k++) begin
+      for (int t = 0; t < NT; t++) begin ri[k][t] <= fidx(rpc | 64'(k << 5), rhist, t); rt[k][t] <= ftag(rpc | 64'(k << 5), rhist, t); end
+      rb[k] <= rpc[5 +: BIDX] | BIDX'(k);
+    end
   end
   always_comb
-    for (int s = 0; s < NS; s++) begin
+    for (int k = 0; k < 2; k++) for (int s = 0; s < NS; s++) begin
       logic p, a, weak_;
-      p = base[{2'(s), rb}][1]; a = p; weak_ = 1'b0;
+      p = base[{2'(s), rb[k]}][1]; a = p; weak_ = 1'b0;
       for (int t = 0; t < NT; t++) begin
         logic [E-1:0] e;
-        e = tab[t][{2'(s), ri[t]}];
-        if (e[E-1:5] == rt[t]) begin
+        e = tab[t][{2'(s), ri[k][t]}];
+        if (e[E-1:5] == rt[k][t]) begin
           a = p; p = e[4];
           weak_ = (e[4:2] == 3'd3 || e[4:2] == 3'd4) && e[1:0] == 0;
         end
       end
-      pred[s] = (weak_ && usealt[3]) ? a : p;
+      pred[k][s] = (weak_ && usealt[3]) ? a : p;
     end
 
   // ---- training ----

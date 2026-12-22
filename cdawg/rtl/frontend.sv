@@ -1,5 +1,6 @@
 // frontend.sv - decoupled front end: branch prediction, 32-byte fetch, instruction alignment
-//   F2  I-cache / BTB / TAGE read out; next fetch address chosen (taken branches cost no bubble)
+//   F2  I-cache / BTB / TAGE read out; next fetch address chosen (taken branches cost no bubble).
+//       If the lower half of a line has no taken branch, the upper half is fetched in the same cycle
 //   F3  find instruction boundaries, verify direct targets, write the instruction buffer
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module frontend import ooo_pkg::*; (
@@ -63,7 +64,7 @@ module frontend import ooo_pkg::*; (
   logic [57:0]     im_line [4];
   logic            ihit;
   logic [2:0]      iway;
-  logic [255:0]    iblk;
+  logic [255:0]    iblk, iblk2;
   logic            t_hit, t_pf, t_af;
   logic [63:0]     f2_pa;
   tlb #(.N(32), .NP(1)) itlb(.clk, .rst, .flush(tlb_flush), .flush_flt(tlb_fflt), .fill_v(tlb_fill), .fill(tlb_e), .ctx, .en(f2_v), .va(f2_pc),
@@ -76,7 +77,7 @@ module frontend import ooo_pkg::*; (
     ihit = 0; iway = 0;
     for (int w = 0; w < IW; w++)
       if (t_hit && ival[f2_pc[11:6]][w] && itag[f2_pc[11:6]][w] == f2_pa[63:12]) begin ihit = 1; iway = 3'(w); end
-    iblk = idat[{f2_pc[11:6], iway, f2_pc[5]}];
+    iblk = idat[{f2_pc[11:6], iway, f2_pc[5]}]; iblk2 = idat[{f2_pc[11:6], iway, 1'b1}];
     if (f2_flt) begin ihit = 1; iblk = '0; end        // nothing to fetch: deliver a faulting block
   end
 
@@ -131,27 +132,43 @@ module frontend import ooo_pkg::*; (
   end
 
   // ---------------------------------------------------------------- F2: predict the next block
-  logic [NS-1:0]   tpred;
-  logic            cut_v;
-  logic [3:0]      cut_ofs;
+  logic [1:0][NS-1:0] tpred;
+  logic            cut_v, f2_dual;           // dual: the upper half of the line is fetched too
+  logic [4:0]      cut_ofs;                  // halfwords from the start of the first block
   btype_t          cut_bt;
   logic [63:0]     cut_tgt;
   logic            it_v;
   logic [47:0]     it_t;
   always_comb begin
-    cut_v = 0; cut_ofs = 4'd15; cut_bt = BT_COND; cut_tgt = '0;
+    cut_v = 0; cut_ofs = 5'd15; cut_bt = BT_COND; cut_tgt = '0; f2_dual = 0;
     for (int s = 0; s < NS; s++) begin
       btb_t b;
       b = btb[s][f2_bset];
-      if (b.v && b.tag == f2_pc[5+BSET +: BTAG] && b.ofs >= f2_pc[4:1] && (b.bt != BT_COND || tpred[s])
-          && (!cut_v || b.ofs < cut_ofs)) begin
-        cut_v = 1; cut_ofs = b.ofs; cut_bt = b.bt;
+      if (b.v && b.tag == f2_pc[5+BSET +: BTAG] && b.ofs >= f2_pc[4:1] && (b.bt != BT_COND || tpred[0][s])
+          && (!cut_v || b.ofs < cut_ofs[3:0])) begin
+        cut_v = 1; cut_ofs = {1'b0, b.ofs}; cut_bt = b.bt;
         cut_tgt = (b.bt == BT_RET) ? ras[rasp] : (it_v && (b.bt == BT_IND || b.bt == BT_ICALL)) ? {{16{it_t[47]}}, it_t} : {{16{b.tgt[47]}}, b.tgt};
       end
     end
+    // nothing taken in the lower half of a line: go on through the upper half in the same cycle
+    if (!cut_v && !f2_pc[5] && ihit && !f2_flt && (ftq_tail - ftq_head) < ftqid_t'(NFTQ - 2)) begin
+      logic ind;
+      f2_dual = 1; ind = 0;
+      for (int s = 0; s < NS; s++) begin
+        btb_t b;
+        b = btb[s][f2_bset | BSET'(1)];
+        if (b.v && b.tag == f2_pc[5+BSET +: BTAG] && (b.bt != BT_COND || tpred[1][s]) && (!cut_v || b.ofs < cut_ofs[3:0])) begin
+          cut_v = 1; cut_ofs = {1'b1, b.ofs}; cut_bt = b.bt; ind = b.bt == BT_IND || b.bt == BT_ICALL;
+          cut_tgt = (b.bt == BT_RET) ? ras[rasp] : {{16{b.tgt[47]}}, b.tgt};
+        end
+      end
+      // the indirect predictor has looked up only the first block, so such a jump waits for its own cycle
+      if (ind) begin f2_dual = 0; cut_v = 0; cut_ofs = 5'd15; cut_bt = BT_COND; end
+    end
   end
+  wire [63:0]      cut_epc = {f2_pc[63:5] + 59'(cut_ofs[4]), cut_ofs[3:0], 1'b0};
 
-  logic        f3_v, f3_go, f3_fix, f3_fixtaken;
+  logic        f3_v, f3_go, f3_fix, f3_fixtaken, f3_fixhi;
   logic [63:0] f3_fixpc, f3_fixepc;
   btype_t      f3_fixbt;
   logic        f2_go;
@@ -164,7 +181,7 @@ module frontend import ooo_pkg::*; (
   btype_t          rec_bt;
   ftqid_t          f3_ftq;
   assign rec_v     = redir.valid | f3_fix;
-  assign rec_ftq   = redir.valid ? redir.ftq : f3_ftq;
+  assign rec_ftq   = redir.valid ? redir.ftq : f3_ftq + ftqid_t'(f3_fixhi);
   assign rec_pc    = redir.valid ? redir.pc : f3_fixpc;
   assign rec_epc   = redir.valid ? redir.epc : f3_fixepc;
   assign rec_bt    = redir.valid ? redir.bt : f3_fixbt;
@@ -177,15 +194,15 @@ module frontend import ooo_pkg::*; (
   btype_t          rop;
   logic [63:0]     rlink;
   always_comb begin
-    npc = f2_pc; nhist = f2_hist; rp0 = rasp; rop_v = 0; rop = cut_bt; rlink = {f2_pc[63:5], cut_ofs, 1'b0} + 64'd2;
+    npc = f2_pc; nhist = f2_hist; rp0 = rasp; rop_v = 0; rop = cut_bt; rlink = cut_epc + 64'd2;
     if (rst) begin npc = reset_pc; nhist = '0; end
     else if (rec_v) begin
       npc = rec_pc;
       nhist = rec_taken ? push_hist(ftq_hist[rec_ftq[FTQL-1:0]], rec_epc, rec_pc) : ftq_hist[rec_ftq[FTQL-1:0]];
       rp0 = ftq_rasp[rec_ftq[FTQL-1:0]]; rop_v = rec_taken; rop = rec_bt; rlink = rec_epc + 64'd2;
     end else if (f2_go) begin
-      npc = cut_v ? cut_tgt : {f2_pc[63:5] + 59'd1, 5'b0};
-      if (cut_v) nhist = push_hist(f2_hist, {f2_pc[63:5], cut_ofs, 1'b0}, cut_tgt);
+      npc = cut_v ? cut_tgt : {f2_pc[63:5] + (f2_dual ? 59'd2 : 59'd1), 5'b0};
+      if (cut_v) nhist = push_hist(f2_hist, cut_epc, cut_tgt);
       rop_v = cut_v;
     end
   end
@@ -214,7 +231,13 @@ module frontend import ooo_pkg::*; (
       end else begin
         if (f3_go) f3_v <= 0;
         if (f2_go) begin
-          f3_v <= 1; ftq_tail <= ftq_tail + 1;
+          f3_v <= 1; ftq_tail <= ftq_tail + (f2_dual ? ftqid_t'(2) : ftqid_t'(1));
+          if (f2_dual) begin
+            ftq_hist[FTQL'(ftq_tail + 1'b1)] <= f2_hist;
+            ftq_blk [FTQL'(ftq_tail + 1'b1)] <= f2_pc[63:5] | 59'd1;
+            ftq_rasp[FTQL'(ftq_tail + 1'b1)] <= rasp;
+            ftq_rast[FTQL'(ftq_tail + 1'b1)] <= ras[rasp];
+          end
           ftq_hist[ftq_tail[FTQL-1:0]] <= f2_hist;
           ftq_blk [ftq_tail[FTQL-1:0]] <= f2_pc[63:5];
           ftq_rasp[ftq_tail[FTQL-1:0]] <= rasp;
@@ -225,16 +248,18 @@ module frontend import ooo_pkg::*; (
   end
 
   // ---------------------------------------------------------------- F3: align and check
-  logic [255:0]  f3_d;
+  localparam int FH2 = 2*FH;
+  logic [511:0]  f3_d;
+  logic          f3_dual;
   logic [63:0]   f3_pc, f3_tgt;
   logic          f3_cv, f3_flt, f3_fpf;
-  logic [3:0]    f3_cofs;
+  logic [4:0]    f3_cofs;
   logic          cy_v, cy_vn;                  // first half of an instruction that straddles blocks
   logic [15:0]   cy_h, cy_hn;
   logic [63:0]   cy_pc, cy_pcn;
   always_ff @(posedge clk)
     if (f2_go) begin
-      f3_flt <= f2_flt; f3_fpf <= f2_fpf; f3_d <= iblk; f3_pc <= f2_pc; f3_cv <= cut_v; f3_cofs <= cut_ofs; f3_tgt <= cut_tgt; f3_ftq <= ftq_tail;
+      f3_flt <= f2_flt; f3_fpf <= f2_fpf; f3_d <= {iblk2, iblk}; f3_dual <= f2_dual; f3_pc <= f2_pc; f3_cv <= cut_v; f3_cofs <= cut_ofs; f3_tgt <= cut_tgt; f3_ftq <= ftq_tail;
     end
 
   typedef struct packed {logic cfi; logic direct; btype_t bt; logic [63:0] ofs;} pre_t;
@@ -257,8 +282,8 @@ module frontend import ooo_pkg::*; (
     endcase
   endfunction
 
-  fbe_t [FH-1:0]  em;
-  logic [FH-1:0]  em_v;
+  fbe_t [FH2-1:0] em;
+  logic [FH2-1:0] em_v;
   always_comb begin
     logic stop, need;
     logic [15:0] h0;
@@ -266,21 +291,21 @@ module frontend import ooo_pkg::*; (
     logic [31:0] in;
     logic        e, hi;
     pre_t        d;
-    f3_fix = 0; f3_fixpc = '0; f3_fixepc = '0; f3_fixtaken = 0; f3_fixbt = BT_COND;
+    f3_fix = 0; f3_fixhi = 0; f3_fixpc = '0; f3_fixepc = '0; f3_fixtaken = 0; f3_fixbt = BT_COND;
     em_v = '0; em = '0;
     need = cy_v; h0 = cy_h; p0 = cy_pc; stop = 0;
-    for (int h = 0; h < FH; h++) begin
-      p = {f3_pc[63:5], 4'(h), 1'b0}; e = 0; in = {16'b0, f3_d[h*16 +: 16]}; d = '0; t = '0; hi = 0;
-      if (h >= int'(f3_pc[4:1]) && !stop) begin
+    for (int h = 0; h < FH2; h++) begin
+      p = {f3_pc[63:5] + 59'(h >= FH), 4'(h), 1'b0}; e = 0; in = {16'b0, f3_d[h*16 +: 16]}; d = '0; t = '0; hi = 0;
+      if (h >= int'(f3_pc[4:1]) && (h < FH || f3_dual) && !stop) begin
         if (need) begin e = 1; in = {f3_d[h*16 +: 16], h0}; p = p0; need = 0; hi = 1; end
         else if (f3_d[h*16 +: 2] != 2'b11) e = 1;
         else begin need = 1; h0 = f3_d[h*16 +: 16]; p0 = p; end
-        em[h].flt = f3_flt; em[h].fpf = f3_fpf; em[h].fhi = hi; em[h].instr = in; em[h].rvc = in[1:0] != 2'b11; em[h].pc = p; em[h].ftq = f3_ftq; em[h].eofs = 4'(h);
+        em[h].flt = f3_flt; em[h].fpf = f3_fpf; em[h].fhi = hi; em[h].instr = in; em[h].rvc = in[1:0] != 2'b11; em[h].pc = p; em[h].ftq = f3_ftq + ftqid_t'(h >= FH); em[h].eofs = 4'(h);
         em_v[h] = e;
         if (e) begin d = predecode(in); t = p + d.ofs; end
         if (f3_cv && h == int'(f3_cofs)) begin
-          stop = 1;
-          f3_fixepc = {f3_pc[63:5], 4'(h), 1'b0};
+          stop = 1; f3_fixhi = h >= FH;
+          f3_fixepc = {f3_pc[63:5] + 59'(h >= FH), 4'(h), 1'b0};
           if (!d.cfi) begin f3_fix = 1; f3_fixpc = f3_fixepc + 64'd2; end    // BTB aliased onto a non-branch
           else begin
             em[h].ptaken = 1; em[h].ptgt = d.direct ? t : f3_tgt;
@@ -288,9 +313,9 @@ module frontend import ooo_pkg::*; (
           end
         end else if (d.cfi && (d.bt == BT_JAL || d.bt == BT_CALL || d.bt == BT_RET)) begin
           // an unconditional transfer the BTB missed
-          stop = 1; f3_fix = 1; f3_fixtaken = 1; f3_fixbt = d.bt;
+          stop = 1; f3_fix = 1; f3_fixtaken = 1; f3_fixbt = d.bt; f3_fixhi = h >= FH;
           f3_fixpc = d.direct ? t : ftq_rast[f3_ftq[FTQL-1:0]];
-          f3_fixepc = {f3_pc[63:5], 4'(h), 1'b0};
+          f3_fixepc = {f3_pc[63:5] + 59'(h >= FH), 4'(h), 1'b0};
           em[h].ptaken = 1; em[h].ptgt = f3_fixpc;
         end
       end
@@ -307,7 +332,7 @@ module frontend import ooo_pkg::*; (
   fbe_t          ib [NIB];
   logic [IBL:0]  ibw, ibr;
   wire  [IBL:0]  ibn = ibw - ibr;
-  assign f3_go = f3_v && ibn <= (IBL+1)'(NIB - FH);
+  assign f3_go = f3_v && ibn <= (f3_dual ? (IBL+1)'(NIB - FH2) : (IBL+1)'(NIB - FH));
   always_comb
     for (int i = 0; i < DW; i++) begin
       ib_out[i] = ib[IBL'(ibr + (IBL+1)'(i))];
@@ -320,7 +345,7 @@ module frontend import ooo_pkg::*; (
       if (f3_go) begin
         logic [IBL:0] w;
         w = ibw;
-        for (int h = 0; h < FH; h++) if (em_v[h]) begin ib[w[IBL-1:0]] <= em[h]; w = w + 1; end
+        for (int h = 0; h < FH2; h++) if (em_v[h]) begin ib[w[IBL-1:0]] <= em[h]; w = w + 1; end
         ibw <= w;
       end
     end

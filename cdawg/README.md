@@ -48,7 +48,7 @@ taken from the RTL, so those are covered only by the architecture tests.
   LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, one 32-entry scheduler queue 20.
   The load cycle does translation, tag match, store-queue search and data selection together, so it is certainly longer. Several paths are written for clarity, not frequency: next-fetch
   selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
-- Tight loops lose up to 25% when they straddle a 32-byte boundary, because one block is fetched per cycle.
+- Fetch covers one 64-byte line per cycle, so a tight loop that straddles two lines still takes two fetches per iteration.
 - Linux has not been booted.
 - No Svadu or Svpbmt.
 - Not yet connected to Wally's uncore; the harness models memory and devices.

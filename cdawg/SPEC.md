@@ -71,6 +71,8 @@ What each change bought:
 - Waking a load's dependents before the hit is confirmed: CoreMark 182,797 to 163,707 cycles.
 - One queue per port, 24 entries for integer and 32 for memory: 159,412 cycles, and select logic 21 levels deep instead of 44.
 - Predicting indirect jumps from the path taken: interpreter 350,919 to 91,639 cycles.
+- Fetching both halves of a line when the lower has no taken branch: sieve 133,041 to 103,815 cycles, CoreMark 159,745 to
+  154,439.
 - Direction tables of 512 / 1,024 / 2,048 entries: string scan 261,625 / 238,987 / 219,147 cycles, little change elsewhere.
   1,024 is used.
 
