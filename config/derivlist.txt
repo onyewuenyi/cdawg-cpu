@@ -1688,3 +1688,10 @@ ICACHE_LINELENINBITS   32'd256
 derive rv32gc_novm_cache_4way_64KB_512Bline  rv32gc_novm_cache_4way_64KB_256Bline
 DCACHE_LINELENINBITS   32'd512
 ICACHE_LINELENINBITS   32'd512
+
+# TAGE direction predictor
+deriv tage_rv64gc rv64gc
+BPRED_TYPE          cvw::BP_TAGE
+
+deriv tage_rv32gc rv32gc
+BPRED_TYPE          cvw::BP_TAGE

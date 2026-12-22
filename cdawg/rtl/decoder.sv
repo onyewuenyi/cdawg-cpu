@@ -1,0 +1,149 @@
+// decoder.sv - RV64IMA_Zba_Zbb_Zbc_Zbs_Zicond_Zicsr_Zifencei decoder (compressed forms are expanded first)
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+module decoder import ooo_pkg::*; (
+  input  fbe_t        f,
+  input  logic [31:0] i,        // expanded instruction
+  input  logic        ill,      // illegal compressed encoding
+  output uop_t        u
+);
+  wire [6:0] op = i[6:0];
+  wire [2:0] f3 = i[14:12];
+  wire [6:0] f7 = i[31:25];
+  wire [31:0] immI = {{20{i[31]}}, i[31:20]};
+  wire [31:0] immS = {{20{i[31]}}, i[31:25], i[11:7]};
+  wire [31:0] immB = {{20{i[31]}}, i[7], i[30:25], i[11:8], 1'b0};
+  wire [31:0] immU = {i[31:12], 12'b0};
+  logic bad, r1, r2, rd;
+
+  function automatic logic lnk(input logic [4:0] r); return r == 5'd1 || r == 5'd5; endfunction
+
+  always_comb begin
+    u = '0; bad = 0; r1 = 0; r2 = 0; rd = 0;
+    u.pc = f.pc; u.instr = i; u.rvc = f.rvc; u.ftq = f.ftq; u.eofs = f.eofs; u.ptaken = f.ptaken; u.ptgt = f.ptgt;
+    u.rs1 = i[19:15]; u.rs2 = i[24:20]; u.rd = i[11:7];
+    u.fu = FU_ALU; u.op = 6'(A_ADD); u.bt = BT_COND;
+    case (op)
+      7'b0110111: begin rd = 1; u.useimm = 1; u.imm = immU; end                          // lui: x0 + imm
+      7'b0010111: begin rd = 1; u.useimm = 1; u.usepc = 1; u.imm = immU; end             // auipc
+      7'b1101111: begin rd = 1; u.op = 6'(A_LINK); u.bt = lnk(i[11:7]) ? BT_CALL : BT_JAL; end
+      7'b1100111: begin rd = 1; r1 = 1; u.fu = FU_BR; u.op = 6'd8; u.imm = immI; bad = f3 != 0;
+                        u.bt = lnk(i[11:7]) ? BT_ICALL : lnk(i[19:15]) ? BT_RET : BT_IND; end
+      7'b1100011: begin r1 = 1; r2 = 1; u.fu = FU_BR; u.op = {3'b0, f3}; u.imm = immB; bad = f3[2:1] == 2'b01; end
+      7'b0000011: begin r1 = 1; rd = 1; u.fu = FU_LD; u.msize = f3[1:0]; u.muns = f3[2]; u.imm = immI; bad = f3 == 3'b111; end
+      7'b0100011: begin r1 = 1; r2 = 1; u.fu = FU_ST; u.msize = f3[1:0]; u.imm = immS; bad = f3[2]; end
+      7'b0010011, 7'b0011011: begin
+        r1 = 1; rd = 1; u.useimm = 1; u.imm = immI; u.w = op[3];
+        case (f3)
+          3'b000: u.op = 6'(A_ADD);
+          3'b010: begin u.op = 6'(A_SLT);  bad = u.w; end
+          3'b011: begin u.op = 6'(A_SLTU); bad = u.w; end
+          3'b100: begin u.op = 6'(A_XOR);  bad = u.w; end
+          3'b110: begin u.op = 6'(A_OR);   bad = u.w; end
+          3'b111: begin u.op = 6'(A_AND);  bad = u.w; end
+          3'b001: begin
+            u.imm = {26'b0, i[25:20]};
+            if (i[31:26] == 6'b000000 && !(u.w && i[25])) u.op = 6'(A_SLL);
+            else if (u.w && i[31:26] == 6'b000010) begin u.op = 6'(A_SLL); u.w = 0; u.uw = 1; end   // slli.uw
+            else if (i[31:26] == 6'b001010 && !u.w) u.op = 6'(A_BSET);
+            else if (i[31:26] == 6'b010010 && !u.w) u.op = 6'(A_BCLR);
+            else if (i[31:26] == 6'b011010 && !u.w) u.op = 6'(A_BINV);
+            else if (i[31:25] == 7'b0110000) case (i[24:20])
+              5'd0: u.op = 6'(A_CLZ);
+              5'd1: u.op = 6'(A_CTZ);
+              5'd2: u.op = 6'(A_CPOP);
+              5'd4: begin u.op = 6'(A_SEXTB); bad = u.w; end
+              5'd5: begin u.op = 6'(A_SEXTH); bad = u.w; end
+              default: bad = 1;
+            endcase else bad = 1;
+          end
+          3'b101: begin
+            u.imm = {26'b0, i[25:20]};
+            if (i[31:26] == 6'b000000 && !(u.w && i[25])) u.op = 6'(A_SRL);
+            else if (i[31:26] == 6'b010000 && !(u.w && i[25])) u.op = 6'(A_SRA);
+            else if (i[31:26] == 6'b011000 && !(u.w && i[25])) u.op = 6'(A_ROR);
+            else if (i[31:26] == 6'b010010 && !u.w) u.op = 6'(A_BEXT);
+            else if (i[31:20] == 12'h287 && !u.w) u.op = 6'(A_ORCB);
+            else if (i[31:20] == 12'h6b8 && !u.w) u.op = 6'(A_REV8);
+            else bad = 1;
+          end
+        endcase
+      end
+      7'b0110011, 7'b0111011: begin
+        r1 = 1; r2 = 1; rd = 1; u.w = op[3];
+        case ({f7, f3})
+          {7'h00, 3'd0}: u.op = 6'(A_ADD);
+          {7'h20, 3'd0}: u.op = 6'(A_SUB);
+          {7'h00, 3'd1}: u.op = 6'(A_SLL);
+          {7'h00, 3'd2}: begin u.op = 6'(A_SLT);  bad = u.w; end
+          {7'h00, 3'd3}: begin u.op = 6'(A_SLTU); bad = u.w; end
+          {7'h00, 3'd4}: begin u.op = 6'(A_XOR);  bad = u.w; end
+          {7'h00, 3'd5}: u.op = 6'(A_SRL);
+          {7'h20, 3'd5}: u.op = 6'(A_SRA);
+          {7'h00, 3'd6}: begin u.op = 6'(A_OR);   bad = u.w; end
+          {7'h00, 3'd7}: begin u.op = 6'(A_AND);  bad = u.w; end
+          {7'h20, 3'd4}: begin u.op = 6'(A_XNOR); bad = u.w; end
+          {7'h20, 3'd6}: begin u.op = 6'(A_ORN);  bad = u.w; end
+          {7'h20, 3'd7}: begin u.op = 6'(A_ANDN); bad = u.w; end
+          {7'h10, 3'd2}: begin u.op = 6'(A_SH1ADD); u.uw = u.w; u.w = 0; end
+          {7'h10, 3'd4}: begin u.op = 6'(A_SH2ADD); u.uw = u.w; u.w = 0; end
+          {7'h10, 3'd6}: begin u.op = 6'(A_SH3ADD); u.uw = u.w; u.w = 0; end
+          {7'h04, 3'd0}: begin u.op = 6'(A_ADD); bad = !u.w; u.uw = 1; u.w = 0; end        // add.uw
+          {7'h04, 3'd4}: begin u.op = 6'(A_ZEXTH); bad = !u.w || i[24:20] != 0; end        // zext.h
+          {7'h30, 3'd1}: u.op = 6'(A_ROL);
+          {7'h30, 3'd5}: u.op = 6'(A_ROR);
+          {7'h05, 3'd4}: begin u.op = 6'(A_MIN);  bad = u.w; end
+          {7'h05, 3'd5}: begin u.op = 6'(A_MINU); bad = u.w; end
+          {7'h05, 3'd6}: begin u.op = 6'(A_MAX);  bad = u.w; end
+          {7'h05, 3'd7}: begin u.op = 6'(A_MAXU); bad = u.w; end
+          {7'h24, 3'd1}: begin u.op = 6'(A_BCLR); bad = u.w; end
+          {7'h24, 3'd5}: begin u.op = 6'(A_BEXT); bad = u.w; end
+          {7'h34, 3'd1}: begin u.op = 6'(A_BINV); bad = u.w; end
+          {7'h14, 3'd1}: begin u.op = 6'(A_BSET); bad = u.w; end
+          {7'h07, 3'd5}: begin u.op = 6'(A_CZEQZ); bad = u.w; end
+          {7'h07, 3'd7}: begin u.op = 6'(A_CZNEZ); bad = u.w; end
+          {7'h05, 3'd1}: begin u.fu = FU_MUL; u.op = 6'(M_CLMUL);  bad = u.w; end
+          {7'h05, 3'd2}: begin u.fu = FU_MUL; u.op = 6'(M_CLMULR); bad = u.w; end
+          {7'h05, 3'd3}: begin u.fu = FU_MUL; u.op = 6'(M_CLMULH); bad = u.w; end
+          default: if (f7 == 7'h01) begin
+            u.fu = f3[2] ? FU_DIV : FU_MUL; u.op = {3'b0, f3}; bad = u.w && (f3 inside {3'd1, 3'd2, 3'd3});
+          end else bad = 1;
+        endcase
+      end
+      7'b0001111: begin u.fu = FU_SYS; u.op = (f3 == 1) ? 6'(S_FENCEI) : 6'(S_FENCE); bad = f3[2:1] != 0 && f3 != 3'd2;
+                        if (f3 == 3'd2) bad = 1; end
+      7'b0101111: begin
+        u.fu = FU_SYS; r1 = 1; r2 = 1; rd = 1; u.msize = f3[1:0]; u.op = 6'(S_AMO); bad = f3[2:1] != 2'b01;
+        case (i[31:27])
+          5'b00010: begin u.op = 6'(S_LR); r2 = 0; if (i[24:20] != 0) bad = 1; end
+          5'b00011: u.op = 6'(S_SC);
+          5'b00001, 5'b00000, 5'b00100, 5'b01100, 5'b01000, 5'b10000, 5'b10100, 5'b11000, 5'b11100: ;
+          default: bad = 1;
+        endcase
+      end
+      7'b1110011: begin
+        u.fu = FU_SYS;
+        case (f3)
+          3'b000: case (i)
+            32'h00000073: begin u.fu = FU_NONE; u.exc = 1; u.cause = 4'd8; end         // ecall; the mode is added at commit
+            32'h00100073: begin u.fu = FU_NONE; u.exc = 1; u.cause = 4'd3; end
+            32'h30200073: u.op = 6'(S_MRET);
+            32'h10200073: u.op = 6'(S_SRET);
+            32'h10500073: u.op = 6'(S_WFI);
+            default: if (f7 == 7'h09 && i[11:7] == 0) u.op = 6'(S_SFENCE); else bad = 1;
+          endcase
+          3'b100: bad = 1;
+          default: begin r1 = !f3[2]; rd = 1;
+            u.op = (f3[1:0] == 1) ? 6'(S_CSRRW) : (f3[1:0] == 2) ? 6'(S_CSRRS) : 6'(S_CSRRC); end
+        endcase
+      end
+      default: bad = 1;
+    endcase
+    if (bad || ill || f.flt) begin
+      u.fu = FU_NONE; u.exc = 1; u.cause = f.flt ? 4'd1 : 4'd2; r1 = 0; r2 = 0; rd = 0;
+    end
+    if (!r1) u.rs1 = 0;
+    if (!r2) u.rs2 = 0;
+    u.rdv = rd && u.rd != 0;
+    if (!u.rdv) u.rd = 0;
+  end
+endmodule

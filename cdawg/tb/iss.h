@@ -1,0 +1,168 @@
+// iss.h - small RV64IMAC+Zba/Zbb/Zbc/Zbs/Zicond functional model used to check the core's commits.
+// It fetches, expands and executes independently of the RTL.  Results that depend on timing or on
+// privileged state (CSR reads, device loads) are taken from the RTL; the architecture tests check those.
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <vector>
+typedef uint64_t u64; typedef int64_t s64; typedef uint32_t u32; typedef int32_t s32;
+typedef unsigned __int128 u128; typedef __int128 s128;
+static const u64 RAM_BASE = 0x80000000ull, RAM_SIZE = 128ull << 20;
+
+struct Iss {
+  std::vector<uint8_t> ram; u64 x[32]; u64 pc; bool resv; u64 raddr;
+  Iss() : ram(RAM_SIZE + 64) {}
+  void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; }
+  bool in(u64 a, int n) const { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
+  u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
+  void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
+  static u64 sx(u64 v, int b) { return (u64)((s64)(v << (64 - b)) >> (64 - b)); }
+  static u32 b(u32 i, int hi, int lo) { return (i >> lo) & ((1u << (hi - lo + 1)) - 1); }
+
+  // expand a compressed instruction; 0 means illegal
+  static u32 I(u32 imm, u32 rs1, u32 f3, u32 rd, u32 op) { return (imm & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op; }
+  static u32 S(u32 imm, u32 rs2, u32 rs1, u32 f3, u32 op) { return b(imm, 11, 5) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (imm & 31) << 7 | op; }
+  static u32 R(u32 f7, u32 rs2, u32 rs1, u32 f3, u32 rd, u32 op) { return f7 << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op; }
+  static u32 J(u32 o, u32 rd) { return b(o, 20, 20) << 31 | b(o, 10, 1) << 21 | b(o, 11, 11) << 20 | b(o, 19, 12) << 12 | rd << 7 | 0x6f; }
+  static u32 B(u32 o, u32 rs1, u32 f3) { return b(o, 12, 12) << 31 | b(o, 10, 5) << 25 | rs1 << 15 | f3 << 12 | b(o, 4, 1) << 8 | b(o, 11, 11) << 7 | 0x63; }
+  static u32 expand(u32 c) {
+    u32 rd = b(c, 11, 7), r2 = b(c, 6, 2), p1 = 8 + b(c, 9, 7), p2 = 8 + b(c, 4, 2);
+    u32 imm6 = (u32)sx(b(c, 12, 12) << 5 | r2, 6), sh = b(c, 12, 12) << 5 | r2;
+    u32 lw = b(c, 5, 5) << 6 | b(c, 12, 10) << 3 | b(c, 6, 6) << 2, ld = b(c, 6, 5) << 6 | b(c, 12, 10) << 3;
+    switch ((c & 3) << 3 | b(c, 15, 13)) {
+      case 0: { u32 n = b(c, 10, 7) << 6 | b(c, 12, 11) << 4 | b(c, 5, 5) << 3 | b(c, 6, 6) << 2; return n ? I(n, 2, 0, p2, 0x13) : 0; }
+      case 2: return I(lw, p1, 2, p2, 3);
+      case 3: return I(ld, p1, 3, p2, 3);
+      case 4: switch (b(c, 12, 10)) {                                     // Zcb
+        case 0: return I(b(c, 5, 5) << 1 | b(c, 6, 6), p1, 4, p2, 3);
+        case 1: return I(b(c, 5, 5) << 1, p1, b(c, 6, 6) ? 1 : 5, p2, 3);
+        case 2: return S(b(c, 5, 5) << 1 | b(c, 6, 6), p2, p1, 0, 0x23);
+        case 3: return b(c, 6, 6) ? 0 : S(b(c, 5, 5) << 1, p2, p1, 1, 0x23);
+        default: return 0; }
+      case 6: return S(lw, p2, p1, 2, 0x23);
+      case 7: return S(ld, p2, p1, 3, 0x23);
+      case 8: return I(imm6, rd, 0, rd, 0x13);
+      case 9: return rd ? I(imm6, rd, 0, rd, 0x1b) : 0;
+      case 10: return I(imm6, 0, 0, rd, 0x13);
+      case 11: if (rd == 2) { u32 n = (u32)sx(b(c, 12, 12) << 9 | b(c, 4, 3) << 7 | b(c, 5, 5) << 6 | b(c, 2, 2) << 5 | b(c, 6, 6) << 4, 10);
+                              return n ? I(n, 2, 0, 2, 0x13) : 0; }
+               if (!imm6) return ((rd & 1) && rd < 16) ? 0x13 : 0;        // c.mop.n
+               return (imm6 << 12) | rd << 7 | 0x37;
+      case 12: switch (b(c, 11, 10)) {
+        case 0: return I(sh, p1, 5, p1, 0x13);
+        case 1: return I(sh | 0x400, p1, 5, p1, 0x13);
+        case 2: return I(imm6, p1, 7, p1, 0x13);
+        default: switch (b(c, 12, 12) << 2 | b(c, 6, 5)) {
+          case 0: return R(0x20, p2, p1, 0, p1, 0x33); case 1: return R(0, p2, p1, 4, p1, 0x33);
+          case 2: return R(0, p2, p1, 6, p1, 0x33);    case 3: return R(0, p2, p1, 7, p1, 0x33);
+          case 4: return R(0x20, p2, p1, 0, p1, 0x3b); case 5: return R(0, p2, p1, 0, p1, 0x3b);
+          case 6: return R(1, p2, p1, 0, p1, 0x33);
+          default: switch (b(c, 4, 2)) {
+            case 0: return I(0xff, p1, 7, p1, 0x13);  case 1: return I(0x604, p1, 1, p1, 0x13);
+            case 2: return R(4, 0, p1, 4, p1, 0x3b);  case 3: return I(0x605, p1, 1, p1, 0x13);
+            case 4: return R(4, 0, p1, 0, p1, 0x3b);  case 5: return I(0xfff, p1, 4, p1, 0x13);
+            default: return 0; } } }
+      case 13: return J((u32)sx(b(c, 12, 12) << 11 | b(c, 8, 8) << 10 | b(c, 10, 9) << 8 | b(c, 6, 6) << 7 | b(c, 7, 7) << 6 | b(c, 2, 2) << 5
+                                | b(c, 11, 11) << 4 | b(c, 5, 3) << 1, 12), 0);
+      case 14: case 15: return B((u32)sx(b(c, 12, 12) << 8 | b(c, 6, 5) << 6 | b(c, 2, 2) << 5 | b(c, 11, 10) << 3 | b(c, 4, 3) << 1, 9), p1, b(c, 13, 13));
+      case 16: return I(sh, rd, 1, rd, 0x13);
+      case 18: return rd ? I(b(c, 3, 2) << 6 | b(c, 12, 12) << 5 | b(c, 6, 4) << 2, 2, 2, rd, 3) : 0;
+      case 19: return rd ? I(b(c, 4, 2) << 6 | b(c, 12, 12) << 5 | b(c, 6, 5) << 3, 2, 3, rd, 3) : 0;
+      case 20: if (!b(c, 12, 12)) return r2 ? R(0, r2, 0, 0, rd, 0x33) : rd ? I(0, rd, 0, 0, 0x67) : 0;
+               return r2 ? R(0, r2, rd, 0, rd, 0x33) : rd ? I(0, rd, 0, 1, 0x67) : 0x00100073;
+      case 22: return S(b(c, 8, 7) << 6 | b(c, 12, 9) << 2, r2, 2, 2, 0x23);
+      case 23: return S(b(c, 9, 7) << 6 | b(c, 12, 10) << 3, r2, 2, 3, 0x23);
+      default: return 0;
+    }
+  }
+  static u64 clmul(u64 a, u64 c, int part) { u128 r = 0; for (int i = 0; i < 64; i++) if (c >> i & 1) r ^= (u128)a << i; return (u64)(r >> (part == 0 ? 0 : part == 1 ? 64 : 63)); }
+
+  struct Out { u32 instr; int rd; u64 val; bool ext; };   // ext: value must come from the RTL
+  // Execute one instruction; hv is the RTL's result, used when the model cannot know it
+  Out step(u64 hv) {
+    Out o{0, 0, 0, false};
+    u32 i = (u32)rd(pc, 2); int len = 2;
+    if ((i & 3) == 3) { i = (u32)rd(pc, 4); len = 4; } else i = expand(i);
+    o.instr = i;
+    u32 op = i & 0x7f, d = b(i, 11, 7), f3 = b(i, 14, 12), f7 = i >> 25;
+    u64 a = x[b(i, 19, 15)], c = x[b(i, 24, 20)], npc = pc + len, r = 0; bool w = true;
+    u64 immI = sx(i >> 20, 12), immU = sx(i & 0xfffff000, 32);
+    switch (op) {
+      case 0x37: r = immU; break;
+      case 0x17: r = pc + immU; break;
+      case 0x6f: r = npc; npc = pc + sx(b(i, 31, 31) << 20 | b(i, 19, 12) << 12 | b(i, 20, 20) << 11 | b(i, 30, 21) << 1, 21); break;
+      case 0x67: r = npc; npc = (a + immI) & ~1ull; break;
+      case 0x63: { bool t = f3 == 0 ? a == c : f3 == 1 ? a != c : f3 == 4 ? (s64)a < (s64)c : f3 == 5 ? (s64)a >= (s64)c : f3 == 6 ? a < c : a >= c;
+                   if (t) npc = pc + sx(b(i, 31, 31) << 12 | b(i, 7, 7) << 11 | b(i, 30, 25) << 5 | b(i, 11, 8) << 1, 13); w = false; break; }
+      case 0x03: { u64 ad = a + immI; int n = 1 << (f3 & 3);
+                   if (!in(ad, n)) { o.ext = true; r = hv; } else { r = rd(ad, n); if (f3 < 3) r = sx(r, 8 * n); } break; }
+      case 0x23: wr(a + sx(f7 << 5 | d, 12), c, 1 << f3); w = false; break;
+      case 0x13: case 0x1b: case 0x33: case 0x3b: {
+        bool W = op & 8, im = !(op & 0x20); u64 z = im ? immI : c; int m = W ? 31 : 63; u32 k = f7;
+        if (im && !W) k &= ~1u;                                   // shift amount bit 5
+        u32 s = (u32)z & m; bool shf = f3 == 1 || f3 == 5;
+        if (im && !shf) k = 0;
+        u64 ul = W ? (u32)a : a;
+        if (im && shf && k == 0x30 && f3 == 1) switch (i >> 20 & 31) {
+            case 0: r = ul ? __builtin_clzll(ul) - (W ? 32 : 0) : m + 1; break;
+            case 1: r = ul ? __builtin_ctzll(ul) : m + 1; break;
+            case 2: r = __builtin_popcountll(ul); break;
+            case 4: r = sx(a, 8); break;
+            default: r = sx(a, 16); }
+        else if (im && f3 == 5 && (i >> 20) == 0x287) { for (int q = 0; q < 8; q++) if (a >> q * 8 & 255) r |= 255ull << q * 8; }
+        else if (im && f3 == 5 && (i >> 20) == 0x6b8) r = __builtin_bswap64(a);
+        else if (im && W && f3 == 1 && (k & ~1u) == 4) r = (u64)(u32)a << (i >> 20 & 63);
+        else if (!im && k == 1) {
+          if (W) { s32 p = (s32)a, q = (s32)c; u32 up = (u32)a, uq = (u32)c; s32 v = 0;
+            switch (f3) { case 0: v = (s32)(up * uq); break;
+              case 4: v = !q ? -1 : (p == INT32_MIN && q == -1) ? p : p / q; break; case 5: v = uq ? (s32)(up / uq) : -1; break;
+              case 6: v = !q ? p : (p == INT32_MIN && q == -1) ? 0 : p % q; break; default: v = uq ? (s32)(up % uq) : p; }
+            r = (u64)(s64)v;
+          } else { s64 p = (s64)a, q = (s64)c;
+            switch (f3) { case 0: r = a * c; break; case 1: r = (u64)(((s128)p * q) >> 64); break;
+              case 2: r = (u64)(((s128)p * (s128)(u128)c) >> 64); break; case 3: r = (u64)(((u128)a * c) >> 64); break;
+              case 4: r = !q ? ~0ull : (p == INT64_MIN && q == -1) ? a : (u64)(p / q); break; case 5: r = c ? a / c : ~0ull; break;
+              case 6: r = !q ? a : (p == INT64_MIN && q == -1) ? 0 : (u64)(p % q); break; default: r = c ? a % c : a; } } }
+        else if (!im && k == 5) switch (f3) { case 1: r = clmul(a, c, 0); break; case 2: r = clmul(a, c, 2); break; case 3: r = clmul(a, c, 1); break;
+            case 4: r = (s64)a < (s64)c ? a : c; break; case 5: r = a < c ? a : c; break;
+            case 6: r = (s64)a < (s64)c ? c : a; break; default: r = a < c ? c : a; }
+        else if (!im && k == 0x10) r = ((W ? (u32)a : a) << (f3 >> 1)) + c;
+        else if (!im && k == 4) r = f3 == 0 ? (u64)(u32)a + c : (a & 0xffff);
+        else if (!im && k == 7) r = (f3 == 5) == (c == 0) ? 0 : a;
+        else if (!im && k == 0x20 && f3 >= 4 && f3 != 5) r = f3 == 4 ? ~(a ^ c) : f3 == 6 ? a | ~c : a & ~c;
+        else if (shf && k == 0x30) { int t = f3 == 1 ? (m + 1 - s) & m : s;           // rotates
+            r = W ? (u32)((u32)a >> t | (u64)(u32)a << (32 - t)) : t ? a >> t | a << (64 - t) : a; }
+        else if (shf && k == 0x24) r = f3 == 1 ? a & ~(1ull << s) : a >> s & 1;
+        else if (shf && k == 0x34) r = a ^ 1ull << s;
+        else if (shf && k == 0x14) r = a | 1ull << s;
+        else switch (f3) {
+            case 0: r = (!im && k == 0x20) ? a - z : a + z; break;
+            case 1: r = a << s; break;
+            case 2: r = (s64)a < (s64)z; break;
+            case 3: r = a < z; break;
+            case 4: r = a ^ z; break;
+            case 5: r = k == 0x20 ? (W ? (u64)(s64)((s32)a >> s) : (u64)((s64)a >> s)) : ul >> s; break;
+            case 6: r = a | z; break;
+            default: r = a & z; }
+        bool uwop = W && (((!im) && (k == 0x10 || k == 4)) || (im && f3 == 1 && (k & ~1u) == 4));
+        if (W && !uwop) r = sx(r, 32);
+        break; }
+      case 0x0f: w = false; break;
+      case 0x2f: { int n = 1 << (f3 & 3); u32 f5 = i >> 27; u64 old = sx(rd(a, n), 8 * n), q = sx(c, 8 * n);
+        if (f5 == 2) { r = old; resv = true; raddr = a >> 3; }
+        else if (f5 == 3) { bool ok = resv && raddr == a >> 3; if (ok) wr(a, c, n); r = !ok; resv = false; }
+        else { u64 v = 0; r = old; u64 uo = n == 4 ? (u32)old : old, uq = n == 4 ? (u32)q : q;
+          switch (f5) { case 0: v = old + q; break; case 1: v = q; break; case 4: v = old ^ q; break; case 12: v = old & q; break; case 8: v = old | q; break;
+            case 16: v = (s64)old < (s64)q ? old : q; break; case 20: v = (s64)old < (s64)q ? q : old; break;
+            case 24: v = uo < uq ? old : q; break; default: v = uo < uq ? q : old; }
+          wr(a, v, n); }
+        break; }
+      case 0x73: if (f3) { r = hv; o.ext = true; } else w = false; break;
+      default: w = false;
+    }
+    if (w && d) { x[d] = r; o.rd = d; o.val = r; }
+    pc = npc;
+    return o;
+  }
+};

@@ -122,6 +122,12 @@ module bpred import cvw::*; #(parameter cvw_t P) (
         .StallF, .StallD, .StallE, .StallM, .StallW, .FlushD, .FlushE, .FlushM, .FlushW,
         .PCNextF, .PCM, .BPDirF, .BPDirWrongE,
         .BranchE, .BranchM, .PCSrcE);
+
+    end else if (P.BPRED_TYPE == BP_TAGE) begin : Predictor
+      tage #(P, P.XLEN, P.BPRED_SIZE) DirPredictor(.clk, .reset, .StallF, .StallD, .StallE, .StallM, .StallW,
+        .FlushD, .FlushE, .FlushM, .FlushW,
+        .BPDirF, .BPDirWrongE, .BPWrongE, .PCNextF,
+        .BPBranchF, .BranchD, .BranchE, .BranchM, .PCSrcE);
     end
 
     flopenrc #(1) PCSrcMReg(clk, reset, FlushM, ~StallM, PCSrcE, PCSrcM);

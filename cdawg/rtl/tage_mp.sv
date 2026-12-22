@@ -1,0 +1,126 @@
+// tage_mp.sv - TAGE direction predictor making NS predictions per fetch block
+// Each branch slot of a block has its own bank of tables, so a block can hold several
+// conditional branches.  History is a path history of taken transfers, supplied by the
+// front end.  Training re-reads the tables with the history saved in the fetch target queue,
+// so nothing but that history has to travel with a branch.
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+module tage_mp import ooo_pkg::*; (
+  input  logic             clk, rst,
+  input  logic [63:0]      rpc,                // block to predict next cycle
+  input  hist_t            rhist,
+  output logic [NS-1:0]    pred,
+  input  logic             uv,                 // train one branch
+  input  logic [63:0]      upc,
+  input  hist_t            uhist,
+  input  logic [1:0]       uslot,
+  input  logic             utaken, umisp
+);
+  localparam int NT = 6, IDX = 9, TAG = 10, BIDX = 12;
+  localparam int E  = TAG + 3 + 2;
+  function automatic int hlen(input int t);
+    case (t) 0: return 6; 1: return 14; 2: return 28; 3: return 56; 4: return 110; default: return HL; endcase
+  endfunction
+  // XOR-fold the most recent len history bits to w bits
+  function automatic logic [15:0] fold(input hist_t h, input int len, input int w);
+    hist_t m;
+    m = (len >= HL) ? h : (h & ((HL'(1) << len) - HL'(1)));
+    fold = '0;
+    for (int i = 0; i < len; i += w) fold ^= 16'(m >> i);
+    fold &= (16'd1 << w) - 16'd1;
+  endfunction
+  function automatic logic [IDX-1:0] fidx(input logic [63:0] pc, input hist_t h, input int t);
+    return pc[5 +: IDX] ^ pc[5+IDX +: IDX] ^ IDX'(pc[63:5] >> (t+1)) ^ IDX'(fold(h, hlen(t), IDX));
+  endfunction
+  function automatic logic [TAG-1:0] ftag(input logic [63:0] pc, input hist_t h, input int t);
+    return pc[5 +: TAG] ^ pc[5+TAG +: TAG] ^ TAG'(fold(h, hlen(t), TAG)) ^ TAG'(fold(h, hlen(t), TAG-1) << 1);
+  endfunction
+
+  logic [E-1:0]   tab [NT][NS << IDX];
+  logic [1:0]     base [NS << BIDX];
+  logic [IDX-1:0] ri [NT], ui [NT];
+  logic [TAG-1:0] rt [NT], ut [NT];
+  logic [BIDX-1:0] rb;
+  logic [3:0]     usealt;
+  logic [7:0]     lfsr;
+
+  always_ff @(posedge clk) begin
+    for (int t = 0; t < NT; t++) begin ri[t] <= fidx(rpc, rhist, t); rt[t] <= ftag(rpc, rhist, t); end
+    rb <= rpc[5 +: BIDX];
+  end
+  always_comb
+    for (int s = 0; s < NS; s++) begin
+      logic p, a, weak_;
+      p = base[{2'(s), rb}][1]; a = p; weak_ = 1'b0;
+      for (int t = 0; t < NT; t++) begin
+        logic [E-1:0] e;
+        e = tab[t][{2'(s), ri[t]}];
+        if (e[E-1:5] == rt[t]) begin
+          a = p; p = e[4];
+          weak_ = (e[4:2] == 3'd3 || e[4:2] == 3'd4) && e[1:0] == 0;
+        end
+      end
+      pred[s] = (weak_ && usealt[3]) ? a : p;
+    end
+
+  // ---- training ----
+  logic [E-1:0] ue [NT];
+  logic         uhit, up, ua, uweak;
+  logic [2:0]   uprov;
+  always_comb begin
+    for (int t = 0; t < NT; t++) begin
+      ui[t] = fidx(upc, uhist, t); ut[t] = ftag(upc, uhist, t);
+      ue[t] = tab[t][{uslot, ui[t]}];
+    end
+    uhit = 0; uprov = 0; uweak = 0;
+    up = base[{uslot, upc[5 +: BIDX]}][1]; ua = up;
+    for (int t = 0; t < NT; t++)
+      if (ue[t][E-1:5] == ut[t]) begin
+        ua = up; up = ue[t][4]; uhit = 1; uprov = 3'(t);
+        uweak = (ue[t][4:2] == 3'd3 || ue[t][4:2] == 3'd4) && ue[t][1:0] == 0;
+      end
+  end
+  always_ff @(posedge clk)
+    if (rst) begin
+      usealt <= 4'd8; lfsr <= 8'h1;
+      for (int i = 0; i < (NS << BIDX); i++) base[i] <= 2'd1;
+      for (int t = 0; t < NT; t++) for (int i = 0; i < (NS << IDX); i++) tab[t][i] <= '0;
+    end else if (uv) begin
+      logic done, any;
+      lfsr <= {lfsr[6:0], lfsr[7] ^ lfsr[5] ^ lfsr[4] ^ lfsr[3]};
+      if (uhit) begin
+        logic [2:0] c; logic [1:0] u;
+        c = ue[uprov][4:2]; u = ue[uprov][1:0];
+        if (utaken && c != 7) c = c + 1; else if (!utaken && c != 0) c = c - 1;
+        if (up != ua) begin
+          if (up == utaken && u != 3) u = u + 1; else if (up != utaken && u != 0) u = u - 1;
+          if (uweak) begin
+            if (ua == utaken && usealt != 15) usealt <= usealt + 1;
+            else if (ua != utaken && usealt != 0) usealt <= usealt - 1;
+          end
+        end
+        tab[uprov][{uslot, ui[uprov]}] <= {ut[uprov], c, u};
+      end
+      if (!uhit || uweak) begin
+        logic [1:0] b;
+        b = base[{uslot, upc[5 +: BIDX]}];
+        if (utaken && b != 3) b = b + 1; else if (!utaken && b != 0) b = b - 1;
+        base[{uslot, upc[5 +: BIDX]}] <= b;
+      end
+      // a misprediction claims a not-useful entry in a table with longer history
+      if (umisp) begin
+        done = 0; any = 0;
+        for (int t = 0; t < NT; t++)
+          if ((!uhit || t > int'(uprov)) && ue[t][1:0] == 0) any = 1;
+        for (int t = 0; t < NT; t++)
+          if ((!uhit || t > int'(uprov)) && !done) begin
+            if (!any) tab[t][{uslot, ui[t]}] <= {ue[t][E-1:2], ue[t][1:0] - 2'd1};
+            else if (ue[t][1:0] == 0) begin
+              if (!(lfsr[1:0] == 0 && t < NT-1 && ue[(t+1) % NT][1:0] == 0)) begin  // sometimes skip ahead
+                tab[t][{uslot, ui[t]}] <= {ut[t], utaken ? 3'd4 : 3'd3, 2'd0};
+                done = 1;
+              end
+            end
+          end
+      end
+    end
+endmodule
