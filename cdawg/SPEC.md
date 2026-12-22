@@ -191,7 +191,7 @@ keeps the bus only 32% busy. More would come from adding into several register g
 
 ## Two sizes from one source
 
-`rtl/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, a 64-entry ROB instead of 256, 256
+`rtl/common/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, a 64-entry ROB instead of 256, 256
 physical registers instead of 512, and schedulers, queues and predictor tables a quarter to a half the size.
 
 | Cycles | Big | Small |
@@ -217,7 +217,7 @@ Area, energy and clock speed have not been measured for either.
 
 - [ ] Count energy events in the simulator (register reads and writes, scheduler wake-ups, cache, TLB and predictor reads,
       arithmetic operations, wrong-path work) and report relative energy per instruction beside cycles for every benchmark. Push to
-      `cdawg-ooo` once it passes the tests. Needs no EDA tool; see [EDA.md](EDA.md).
+      `main` once it passes the tests. Needs no EDA tool; see [EDA.md](EDA.md).
 
 ## Order of work
 

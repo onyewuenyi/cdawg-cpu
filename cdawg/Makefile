@@ -1,8 +1,17 @@
 # Build the CDAWG core simulator:  source ../cdawg-env.sh && make
 # TIER=small builds the 3-wide version into build-small
 # CHECK=1 adds a consistency check of the register free list
+# lint, smoke, regress, cycles: checks, quickest first (see CLAUDE.md)
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 ROOT := $(abspath ..)
+SHELL := /bin/bash
+# the tools of cdawg-env.sh, so that "make -C cdawg ..." works in a shell that has not sourced it
+ifneq ($(wildcard $(ROOT)/.toolchain/bin),)
+export WALLY := $(ROOT)
+export RISCV := $(ROOT)/.toolchain
+export PATH  := $(ROOT)/.toolchain/bin:$(ROOT)/bin:$(PATH)
+endif
+all:
 # in compile order: the package first
 RTL  := $(ROOT)/src/cvw.sv $(ROOT)/src/ifu/decompress.sv $(ROOT)/src/generic/mux.sv $(addprefix rtl/, common/ooo_pkg.sv \
         frontend/tage_mp.sv frontend/ittage.sv frontend/frontend.sv decode/decoder.sv memory/mmu.sv core/iq.sv execute/exec_units.sv execute/fpunit.sv \
@@ -13,8 +22,10 @@ SF   := $(ROOT)/addins/berkeley-softfloat-3
 SFB  := $(abspath build)/softfloat
 B    := $(if $(filter small,$(TIER)),build-small,build)
 TDEF := $(if $(filter small,$(TIER)),+define+CDAWG_SMALL -CFLAGS -DDW=3,-CFLAGS -DDW=6)$(if $(CHECK), +define+CDAWG_CHECK)
-VFLAGS := --cc --exe --build -j $(or $(BJ),10) -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-LATCH \
-        -Irtl/decode -I$(ROOT)/config/shared -I$(ROOT)/config/rv64gc --top-module cdawg_top $(LIBS) -CFLAGS "-O2 -std=c++17 -Wno-format -I$(SF)/source/include" -LDFLAGS $(SFB)/softfloat.a
+# what lint and the build have in common
+DESIGN := -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-LATCH -Irtl/decode -I$(ROOT)/config/shared -I$(ROOT)/config/rv64gc --top-module cdawg_top $(LIBS)
+VFLAGS := --cc --exe --build -j $(or $(BJ),10) -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal $(DESIGN) -CFLAGS "-O2 -std=c++17 -Wno-format -I$(SF)/source/include" -LDFLAGS $(SFB)/softfloat.a
+all: $(B)/Vcdawg_top
 $(B)/Vcdawg_top: $(RTL) rtl/decode/vfields.svh tb/main.cpp tb/iss.h tb/fpmodel.h Makefile $(SFB)/softfloat.a $(wildcard $(ROOT)/src/fpu/*.sv $(ROOT)/src/fpu/*/*.sv)
 	verilator $(VFLAGS) $(TDEF) --Mdir $(B) $(RTL) tb/main.cpp
 # SoftFloat is built here rather than in the submodule, to leave that clean
@@ -22,6 +33,18 @@ $(SFB)/softfloat.a:
 	@test -f $(SF)/source/include/softfloat.h || { echo "run: git submodule update --init addins/berkeley-softfloat-3"; exit 1; }
 	mkdir -p $(SFB) && cp $(SF)/build/Linux-x86_64-GCC/platform.h $(SFB)
 	$(MAKE) -C $(SFB) -f $(SF)/build/Linux-x86_64-GCC/Makefile SOURCE_DIR=$(SF)/source SPECIALIZE_TYPE=RISCV softfloat.a > $(SFB)/log 2>&1
+small:
+	$(MAKE) TIER=small
+lint:
+	./run_lint.sh
+smoke: all
+	./run_smoke.sh
+regress: lint all small
+	./run_regress.sh
+cycles: all small
+	./run_cycles.sh
+print-lint:
+	@echo $(DESIGN) $(RTL)
 clean:
 	rm -rf build build-small
-.PHONY: clean
+.PHONY: all small lint smoke regress cycles print-lint clean

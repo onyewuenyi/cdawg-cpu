@@ -3,7 +3,7 @@
 A superscalar, out-of-order RV64 core that lives beside CORE-V-Wally's 5-stage pipeline. Wally itself is
 unchanged except for an optional TAGE predictor (`BPRED_TYPE = BP_TAGE`, configurations `tage_rv64gc` and `tage_rv32gc`).
 
-CoreMark takes 142,425 cycles, against 482,759 on Wally's rv64gc running the same program. The table describes the default (big)
+CoreMark takes 142,151 cycles, against 482,759 on Wally's rv64gc running the same program. The table describes the default (big)
 core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
 
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm, Zifencei, Sstc,
@@ -33,13 +33,15 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 
 ## Use
 
-Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md).
+Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md). Working on the core with Claude Code: [CLAUDE.md](CLAUDE.md).
+Which file holds what: [docs/fub_map.md](docs/fub_map.md).
 
     git submodule update --init ../addins/berkeley-softfloat-3   # used by the checking model
     source ../cdawg-env.sh
     make                         # build the simulator (Verilator)
     make TIER=small              # the 3-wide version, in build-small; run scripts take SIM=build-small/Vcdawg_top
     make CHECK=1 B=build/check   # also checks, whenever the core is empty, that no register is lost or freed twice
+    make lint | smoke | cycles | regress   # checks, quickest first; what each does and how long it takes: CLAUDE.md
     ./run_tests.sh [suite ...]   # riscv-arch-test, all suites
     ./run_random.sh SEED COUNT LATENCY
     ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail, one instruction at a time
