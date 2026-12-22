@@ -15,7 +15,7 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
 | `make -C cdawg regress` | everything, both cores | about 15 minutes, 5 when repeated with an unchanged simulator; run it in the background |
 
-One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
+Linux: `cdawg/run_linux.sh folder` (hours; `test`: the boot path only, seconds). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
 An architecture test that this same simulator has already passed is skipped and counted as "skipped: passed earlier"; any change to the
 simulator or the test runs it again. `RERUN=1` in front of any of these commands runs everything.
 Variants: `GATING=1` (clock gating on; default off), `ASIC=1` (latch-based gates), `CHECK=1` (assertions, random data in idle gated registers).
@@ -30,7 +30,7 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 | `rtl/ooo` | out-of-order control: `rename`, `rob`, `iq`, `int_regfile`, `csr`; `core` connects everything and holds the pipes, serial unit and commit |
 | `rtl/ex/int`, `rtl/ex/fp`, `rtl/ex/vec` | integer, floating-point and vector units |
 | `rtl/mem`, `rtl/l2` | `lsu` (pipes and queues), L1 data cache, prefetch and dependence prediction, TLB and page walker; L2 |
-| `tb`, `bench`, `act` | simulator harness and checking model; benchmarks; generated architecture-test configuration |
+| `tb`, `bench`, `act`, `linux` | simulator harness and checking model; benchmarks; generated architecture-test configuration; device tree and boot test |
 | `docs` | [block map](docs/fub_map.md), [baseline](docs/baseline.md), [clock-gating report](docs/pilot_report.md) and the files the checks compare with |
 
 ## Rules

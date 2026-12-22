@@ -24,8 +24,10 @@ Both work. Everything needed is in the repository except the tools, which each m
 - **Network:** Buildroot downloads from many sites, so the session's network settings must allow that.
 - **Time and disk:** it is a long build that takes many gigabytes. Check the session's limits, and save the finished image somewhere
   permanent.
-- **Simulator:** `tb/main.cpp` loads only ELF programs. It needs support for the firmware, kernel and device tree images first, and
-  a simulated boot may be slow.
+- **Simulator:** ready. `cdawg/run_linux.sh folder` boots `fw_jump.bin` and `Image` from a folder with `cdawg/linux/cdawg.dts`, logs in and
+  runs a command. `cdawg/run_linux.sh test` checks the same path in seconds with a small firmware. Needs `dtc`.
+- **Speed:** about 50,000 cycles per second on the Mac used so far (measured), so a boot probably takes hours (estimate). The debug
+  options in Wally's `linux.config` (`DEBUG_PAGEALLOC`, `DEBUG_VM` and others) make it longer. `Image` must stay under 32 MiB.
 
 Prompt to start the session:
 
@@ -35,8 +37,8 @@ Repo: onyewuenyi/cdawg-cpu, branch main. Read CLAUDE.md, cdawg/CLAUDE.md, cdawg/
 Goal: boot Linux on the CDAWG core in simulation.
 1. Set up the tools and submodules as in cdawg/SESSIONS.md. Build cdawg/ and run run_random.sh and
    bench/run_kernels.sh to confirm the setup works before changing anything.
-2. Build the image from linux/ with Buildroot (wally_defconfig, wally-virt.dts).
-3. Teach cdawg/tb/main.cpp to load the firmware, kernel and device tree, then boot and fix what breaks.
+2. Build fw_jump.bin and Image from linux/ with Buildroot (wally_defconfig).
+3. Boot them with cdawg/run_linux.sh and fix what breaks. Every instruction is checked against the model unless OPTS=+nocheck.
 4. Rebuild the architecture tests (see cdawg/README.md). All 4,591 must still pass.
 ```
 

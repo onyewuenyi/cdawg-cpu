@@ -209,7 +209,8 @@ Area, energy and clock speed have not been measured for either.
 ## Still to verify
 
 - [ ] Boot Linux on the CDAWG core. Needs a kernel and root filesystem image, built with `linux/` (Buildroot) on a Linux host or
-      in Docker. Not attempted yet.
+      in Docker. The simulator side is done and tested with a small firmware (`run_linux.sh test`): images, device tree, serial port,
+      timer and external interrupts in supervisor mode. Linux itself not attempted yet.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 

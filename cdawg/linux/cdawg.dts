@@ -1,0 +1,66 @@
+// cdawg.dts - what Linux is told about the simulated CDAWG system.  Memory and devices are those of tb/main.cpp
+// Svadu is left out on purpose: the core then faults on a clear accessed or dirty bit, and the checking model, which does not write
+// page tables, stays in step
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+/dts-v1/;
+/ {
+  #address-cells = <2>;
+  #size-cells = <2>;
+  compatible = "cdawg,sim";
+  model = "CDAWG simulation";
+  chosen {
+    bootargs = "console=ttyS0 earlycon=sbi";
+    stdout-path = "/soc/serial@10000000";
+  };
+  memory@80000000 { device_type = "memory"; reg = <0 0x80000000 0 0x08000000>; };
+  cpus {
+    #address-cells = <1>;
+    #size-cells = <0>;
+    timebase-frequency = <30000000>;        // the timer advances once per cycle: a 30 MHz core
+    cpu@0 {
+      device_type = "cpu";
+      reg = <0>;
+      status = "okay";
+      compatible = "riscv";
+      riscv,isa-base = "rv64i";
+      riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "v", "sscofpmf", "sstc", "svade", "svinval", "svnapot", "svpbmt", "zaamo",
+        "zabha", "zalrsc", "zawrs", "zba", "zbb", "zbc", "zbs", "zca", "zcb", "zcd", "zcmop", "zfa", "zfh", "zfhmin", "zicbom", "zicboz",
+        "zicntr", "zicond", "zicsr", "zifencei", "zihintntl", "zihintpause", "zihpm", "zimop", "zvbb", "zvbc", "zvfh", "zvfhmin";
+      riscv,cbom-block-size = <64>;
+      riscv,cboz-block-size = <64>;
+      mmu-type = "riscv,sv57";
+      cpu_intc: interrupt-controller {
+        #interrupt-cells = <1>;
+        interrupt-controller;
+        compatible = "riscv,cpu-intc";
+      };
+    };
+  };
+  soc {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "simple-bus";
+    ranges;
+    serial@10000000 {
+      compatible = "ns16550a";
+      reg = <0 0x10000000 0 0x100>;
+      clock-frequency = <3686400>;
+      interrupt-parent = <&plic>;
+      interrupts = <10>;
+    };
+    plic: interrupt-controller@c000000 {
+      compatible = "sifive,plic-1.0.0", "riscv,plic0";
+      reg = <0 0xc000000 0 0x210000>;
+      riscv,ndev = <31>;
+      interrupts-extended = <&cpu_intc 11>, <&cpu_intc 9>;
+      interrupt-controller;
+      #interrupt-cells = <1>;
+      #address-cells = <0>;
+    };
+    clint@2000000 {
+      compatible = "sifive,clint0", "riscv,clint0";
+      reg = <0 0x2000000 0 0x10000>;
+      interrupts-extended = <&cpu_intc 3>, <&cpu_intc 7>;
+    };
+  };
+};

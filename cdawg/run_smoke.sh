@@ -13,5 +13,6 @@ grep ^FAIL "$T/log" | head; echo "architecture tests: $p of $n pass, $(grep -c "
 [ "$n" -gt 0 ] && [ "$p" -eq "$n" ] || rc=1
 ./run_random.sh 1 16 60 || rc=1
 GEN=vflow ./run_vrandom.sh 1 8 60 || rc=1
+./run_linux.sh test > "$T/boot" 2>&1 && echo "boot path: pass" || { echo "boot path: FAIL"; tail -5 "$T/boot"; rc=1; }
 [ $rc = 0 ] && echo "smoke: pass" || echo "smoke: FAIL"
 exit $rc

@@ -1,6 +1,9 @@
 // main.cpp - Verilator harness for the CDAWG core: memory with latency, devices, lock-step checking
 // +vund: vector elements that may be filled with ones keep their value instead, as in Sail
-// usage: Vcdawg_top [+max=N] [+lat=N] [+nocheck] [+stats] [+trace=N] [+sig=file] elf...
+// usage: Vcdawg_top [+max=N] [+lat=N] [+nocheck] [+stats] [+trace=N] [+from=cycle] [+sig=file] elf...
+//    or: Vcdawg_top +load=file@addr ... +boot=addr +dtb=addr [+until=text] [+input=text]
+// The second form starts firmware as a boot loader would (a0 = hart 0, a1 = device tree) and passes when the console prints the text.
+// +input is typed on the console, the part after each | once the text before it has been printed: "login:|root\\n" waits for login:.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 #include "Vcdawg_top.h"
 #include "verilated.h"
@@ -30,6 +33,31 @@ struct Plic {
     else if (o == 0x200000 || o == 0x201000) th[o >> 12 & 1] = v & 7;
     else if (o == 0x200004 || o == 0x201004) busy &= ~(1u << (v & 31)); }
 };
+// 16550 serial port.  A character is sent at once, so the transmitter is always empty
+struct Uart {
+  u32 ier = 0, lcr = 0, mcr = 0, scr = 0, dll = 0, dlm = 0, fcr = 0; std::deque<int> rx; string out;
+  bool irq() const { return (ier & 2) || (ier & 1 && !rx.empty()); }
+  u32 read(int o) {
+    switch (o) {
+      case 0: if (lcr & 128) return dll; if (rx.empty()) return 0; { int c = rx.front(); rx.pop_front(); return c; }
+      case 1: return lcr & 128 ? dlm : ier;
+      case 2: return (ier & 1 && !rx.empty() ? 4 : ier & 2 ? 2 : 1) | (fcr & 1 ? 0xc0 : 0);
+      case 3: return lcr; case 4: return mcr; case 5: return 0x60 | !rx.empty();
+      case 6: return mcr & 16 ? (mcr & 2) << 3 | (mcr & 1) << 5 | (mcr & 12) << 4 : 0xb0;      // loop back, or a ready partner
+      default: return scr; } }
+  void write(int o, u32 v) {
+    v &= 255;
+    switch (o) {
+      case 0: if (lcr & 128) dll = v; else if (!(mcr & 16)) { putchar((int)v); out += (char)v; if (v == '\n') fflush(stdout); } break;
+      case 1: if (lcr & 128) dlm = v; else ier = v & 15; break;
+      case 2: fcr = v; if (v & 2) rx.clear(); break;
+      case 3: lcr = v; break; case 4: mcr = v & 31; break; case 7: scr = v; break; default: break; } }
+};
+static bool load_bin(const string& fn, u64 a, vector<uint8_t>& ram) {
+  std::ifstream f(fn, std::ios::binary); vector<char> v((std::istreambuf_iterator<char>(f)), {});
+  if (v.empty() || a < RAM_BASE || a + v.size() > RAM_BASE + RAM_SIZE) return false;
+  memcpy(&ram[a - RAM_BASE], v.data(), v.size()); return true;
+}
 struct Elf { u64 entry = 0, tohost = 0, sigb = 0, sige = 0; };
 static bool load_elf(const char* fn, vector<uint8_t>& ram, Elf& e) {
   std::ifstream f(fn, std::ios::binary); vector<char> v((std::istreambuf_iterator<char>(f)), {});
@@ -53,25 +81,38 @@ static const char* EV[18] = {"I$ misses", "F3 redirects", "D$ misses", "L1 prefe
   "rename cycles", "rename stalled", "no instructions", "ROB full", "IQ full", "page walk busy", "load at ROB head", "serial vector busy", "L2 misses", "L2 prefetches"};
 
 int main(int argc, char** argv) {
-  u64 maxc = 50000000; int lat = 100; bool nopf = false, vund = false, check = true, stats = false; long trace = 0; vector<string> elfs; string sig;
+  u64 maxc = 0, from = 0, boot = 0, dtb = 0; string until; vector<std::pair<string, u64>> bins; std::deque<std::pair<string, string>> typed; int lat = 100; bool nopf = false, vund = false, check = true, stats = false; long trace = 0; vector<string> elfs; string sig;
   for (int i = 1; i < argc; i++) { string a = argv[i];
     if (a.rfind("+max=", 0) == 0) maxc = strtoull(&a[5], 0, 0); else if (a.rfind("+lat=", 0) == 0) lat = atoi(&a[5]);
     else if (a == "+vund") vund = true; else if (a == "+nopf") nopf = true; else if (a == "+nocheck") check = false; else if (a == "+stats") stats = true; else if (a.rfind("+trace=", 0) == 0) trace = atol(&a[7]);
+    else if (a.rfind("+from=", 0) == 0) from = strtoull(&a[6], 0, 0); else if (a.rfind("+boot=", 0) == 0) boot = strtoull(&a[6], 0, 0);
+    else if (a.rfind("+dtb=", 0) == 0) dtb = strtoull(&a[5], 0, 0); else if (a.rfind("+until=", 0) == 0) until = a.substr(7);
+    else if (a.rfind("+load=", 0) == 0) { size_t k = a.rfind('@'); if (k == string::npos) { printf("FAIL %s: no address\n", a.c_str()); return 1; } bins.push_back({a.substr(6, k - 6), strtoull(&a[k + 1], 0, 0)}); }
+    else if (a.rfind("+input=", 0) == 0) { size_t k = a.find('|'); string w = k == string::npos ? "" : a.substr(7, k - 7), v = k == string::npos ? a.substr(7) : a.substr(k + 1);
+      for (size_t n; (n = v.find("\\n")) != string::npos; ) v.replace(n, 2, "\n"); typed.push_back({w, v}); }
     else if (a.rfind("+sig=", 0) == 0) sig = a.substr(5); else elfs.push_back(a); }
+  if (boot) elfs = {"boot"};
+  if (!maxc) maxc = boot ? ~0ull : 50000000;
   VerilatedContext ctx; Vcdawg_top t{&ctx}; Iss iss; vector<uint8_t> ram(RAM_SIZE + 64); int fails = 0;
   for (auto& fn : elfs) {
     std::fill(ram.begin(), ram.end(), 0); Elf e;
-    if (!load_elf(fn.c_str(), ram, e)) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
+    bool ok = true;
+    if (boot) {                              // a boot loader's last instructions, at the top of memory
+      for (auto& b : bins) if (!load_bin(b.first, b.second, ram)) { printf("cannot load %s\n", b.first.c_str()); ok = false; }
+      static const u32 stub[6] = {0x00000297, 0x00000513, 0x0182b583, 0x0202b303, 0x00030067, 0x13};      // auipc t0; li a0, 0; ld a1; ld t1; jr t1
+      e.entry = RAM_BASE + RAM_SIZE - 4096; uint8_t* p = &ram[e.entry - RAM_BASE]; memcpy(p, stub, 24); memcpy(p + 24, &dtb, 8); memcpy(p + 32, &boot, 8);
+    }
+    if (!ok || (!boot && !load_elf(fn.c_str(), ram, e))) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
     iss.ram = ram; iss.reset(e.entry);
     struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[12] = {0}, disp = 0, bus = 0, rds = 0, wrs = 0, occ = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
-    u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0, ier = 0; Plic plic; bool resync = false; int res = -1; string why;
+    u64 mtime = 0, mtimecmp = ~0ull, cyc = 0, inst = 0, last = 0, busy = 0; u32 msip = 0; Plic plic; Uart uart; size_t seen = 0; bool resync = false; int res = -1; string why;
     t.nopf = nopf; t.vund = vund; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
     t.rst = 0;
     while (res < 0) {
       // inputs for this cycle
       t.clk = 0;
-      t.mtip = mtime >= mtimecmp; t.msip = msip & 1; plic.src(ier & 2 ? 1u << 10 : 0); if (!(ier & 2)) plic.pend &= ~(1u << 10); t.meip = plic.irq(0); t.seip = plic.irq(1); t.mtime = mtime;
+      t.mtip = mtime >= mtimecmp; t.msip = msip & 1; plic.src(uart.irq() ? 1u << 10 : 0); if (!uart.irq()) plic.pend &= ~(1u << 10); t.meip = plic.irq(0); t.seip = plic.irq(1); t.mtime = mtime;
       t.m_rdy = cyc >= busy;
       t.mr_v = !q.empty() && q.front().when <= cyc;
       if (t.mr_v) { t.mr_id = q.front().id; u64 a = (q.front().line << 6);
@@ -79,7 +120,7 @@ int main(int argc, char** argv) {
       t.eval();
       if (t.io_v && !t.io_we) { u64 a = t.io_addr, r = 0;
         if (a >= 0x2000000 && a < 0x2010000) { u64 o = a - 0x2000000, full = o < 4 ? msip : (o & ~7ull) == 0x4000 ? mtimecmp : (o & ~7ull) == 0xbff8 ? mtime : 0; r = full >> 8 * (a & 7); }
-        else if (a == 0x10000005) r = 0x60; else if (a == 0x10000001) r = ier; else if (a == 0x10000002) r = ier & 2 ? 2 : 1;
+        else if (a >= 0x10000000 && a < 0x10000008) r = uart.read(a & 7);
         else if (a >= 0xc000000 && a < 0x10000000) r = plic.read((u32)(a - 0xc000000));
         else if (a >= RAM_BASE && a < RAM_BASE + RAM_SIZE) memcpy(&r, &ram[a - RAM_BASE], 8);      // page marked uncached
         t.io_rd = r; }
@@ -91,9 +132,8 @@ int main(int argc, char** argv) {
       if (t.mr_v && t.mr_rdy) q.pop_front();
       if (t.io_v && t.io_we) { u64 a = t.io_addr, d = t.io_wd;
         if (a >= RAM_BASE && a < RAM_BASE + RAM_SIZE) memcpy(&ram[a - RAM_BASE], &d, 1 << t.io_size);
-        else if (a == 0x10000000) { putchar((int)(d & 255)); }
-        else if (a == 0x10000001) ier = (u32)d & 15; else if (a >= 0xc000000 && a < 0x10000000) plic.write((u32)(a - 0xc000000), (u32)d);
-        else if (a == 0x10000007) win = (u32)d;          // UART scratch register: 1 starts the measured part, 2 ends it
+        else if (a >= 0x10000000 && a < 0x10000008) { uart.write(a & 7, (u32)d); if (a == 0x10000007 && !boot) win = (u32)d; }   // scratch register: 1 starts the measured part, 2 ends it
+        else if (a >= 0xc000000 && a < 0x10000000) plic.write((u32)(a - 0xc000000), (u32)d);
         else if (a == 0x2000000) msip = (u32)d;
         else if (a >= 0x2004000 && a < 0x2004008) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtimecmp = (mtimecmp & ~m) | (d << s & m); }
         else if (a >= 0x200bff8 && a < 0x200c000) { int s = 8 * (a & 7), n = 8 << t.io_size; u64 m = n == 64 ? ~0ull : ((1ull << n) - 1) << s; mtime = (mtime & ~m) | (d << s & m); } }
@@ -116,7 +156,7 @@ int main(int argc, char** argv) {
         u64 pc, wd; memcpy(&pc, (u32*)&t.tr_pc + 2 * k, 8); memcpy(&wd, (u32*)&t.tr_wd + 2 * k, 8);
         u32 in = ((u32*)&t.tr_instr)[k]; int rdn = (int)((u64)t.tr_rd >> 6 * k & 63); bool rdv = t.tr_rdv >> k & 1;
         inst++; last = cyc;
-        if (trace > 0) { trace--; fprintf(stderr, "%8llu %016llx %08x x%-2d %016llx\n", cyc, pc, in, rdv ? rdn : 0, rdv ? wd : 0); }
+        if (trace > 0 && cyc >= from) { trace--; fprintf(stderr, "%8llu %016llx %08x x%-2d %016llx\n", cyc, pc, in, rdv ? rdn : 0, rdv ? wd : 0); }
         if (check && res < 0) {
           iss.satp = t.tr_satp; iss.prv = t.tr_prv; iss.dprv = t.tr_dprv; iss.vsatp = t.tr_vsatp; iss.hgatp = t.tr_hgatp; iss.virt = t.tr_virt; iss.dvirt = t.tr_dvirt; iss.dpmm = t.tr_dpmm;
           if (resync) { iss.pc = pc; resync = false; }
@@ -129,7 +169,13 @@ int main(int argc, char** argv) {
             snprintf(buf, sizeof buf, "mismatch at cycle %llu inst %llu\n   core  pc=%016llx %08x x%d=%016llx (%d)\n   model pc=%016llx %08x x%d=%016llx", cyc, inst, pc, in, rdn, wd, rdv, ep, o.instr, o.rd, o.val);
             why = buf; res = 2; } } }
       if (t.tr_trap) { last = cyc; resync = true; iss.resv = false;
-        if (trace > 0) fprintf(stderr, "%8llu trap int=%d cause=%d tval=%llx\n", cyc, t.tr_int, t.tr_cause, (u64)t.tr_tval); }
+        if (trace > 0 && cyc >= from) fprintf(stderr, "%8llu trap int=%d cause=%d tval=%llx\n", cyc, t.tr_int, t.tr_cause, (u64)t.tr_tval); }
+      if (uart.out.size() != seen) {          // the console printed something: is it what we wait for?
+        seen = uart.out.size(); size_t k;
+        if (!typed.empty() && (k = uart.out.find(typed.front().first)) != string::npos) { for (char c : typed.front().second) uart.rx.push_back(c); uart.out.clear(); seen = 0; typed.pop_front(); }
+        else if (typed.empty() && !until.empty() && uart.out.find(until) != string::npos) { if (res < 0) res = 0; }
+        if (uart.out.size() > 8192) { uart.out.erase(0, 4096); seen = uart.out.size(); } }
+      if (boot && cyc % 20000000 == 0 && cyc) fprintf(stderr, "[%llu million cycles, %llu million instructions, privilege %d]\n", cyc / 1000000, inst / 1000000, (int)t.tr_prv);
       if (res < 0 && cyc - last > 20000) { res = 3; why = "no commit for 20000 cycles at cycle " + std::to_string(cyc) + ", inst " + std::to_string(inst); }
       if (res < 0 && cyc > maxc) { res = 4; why = "cycle limit"; }
       t.clk = 1; t.eval(); cyc++; mtime++;
