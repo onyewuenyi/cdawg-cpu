@@ -7,9 +7,9 @@ export SIM=${SIM:-build/Vcdawg_top}
 E=../addins/riscv-arch-test/work/cdawg/elfs; T=$(mktemp -d); rc=0
 { for s in I M F D Interrupts; do find $E/*/$s -name '*.elf' 2>/dev/null; done | sort | awk 'NR % 5 == 1'
   for s in V Zvfh S H Sm; do find $E/*/$s -name '*.elf' 2>/dev/null | sort | awk 'NR % 12 == 1'; done; } > "$T/list"
-xargs -P "${JOBS:-8}" -n 4 "$SIM" +max=3000000 < "$T/list" > "$T/log" 2>&1
+./run_elfs.sh < "$T/list" > "$T/log" 2>&1
 n=$(wc -l < "$T/list" | tr -d ' ') p=$(grep -c ^PASS "$T/log")
-grep ^FAIL "$T/log" | head; echo "architecture tests: $p of $n pass"
+grep ^FAIL "$T/log" | head; echo "architecture tests: $p of $n pass, $(grep -c "(earlier run)" "$T/log") of them in an earlier run"
 [ "$n" -gt 0 ] && [ "$p" -eq "$n" ] || rc=1
 ./run_random.sh 1 16 60 || rc=1
 GEN=vflow ./run_vrandom.sh 1 8 60 || rc=1
