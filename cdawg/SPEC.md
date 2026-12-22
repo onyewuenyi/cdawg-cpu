@@ -17,7 +17,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 320 integer + 288 FP registers | 512, shared by both | part |
 | 6 ALU, 2 branch | 4 ALU, 2 of them branch | part |
 | Scalar F, D, Zfh, Zfa | 2 FMA pipes (4 cycles), 1 divide/square root | done |
-| 4 x 256-bit vector lanes, vector crypto | - | todo |
+| 4 x 256-bit vector lanes, vector crypto | all instructions, 128-bit registers, one element per cycle | part |
 
 ## Memory
 
@@ -39,8 +39,9 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 | Extension | GCC | Sail | Tests | Status |
 |---|---|---|---|---|
 | Zicond | yes | yes | yes | done |
-| V, H, Zabha, Zicfilp, Zicfiss | yes | yes | yes | todo |
-| Zvk* vector crypto | yes | yes | yes | todo, after V |
+| V, Zvfh | yes | yes | yes | done; slow, see above |
+| H, Zabha, Zicfilp, Zicfiss | yes | yes | yes | todo |
+| Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/b, Zvksed, Zvksh | yes | yes | yes | done. Sail 0.17.1 wrongly wants the scalar-key register of the `.vs` forms aligned; fixed after that release |
 | Zkt | n/a | yes | no | todo; integer divide is variable-latency, but Zkt does not cover divide |
 | Zalasr | no | not listed | no | todo, needs a newer assembler |
 | VME | no | not listed | no | **blocked**: task-group charter approved February 2026; no ratified text found |
@@ -110,7 +111,7 @@ Area, energy and clock speed have not been measured for either.
 
 1. Boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.) Still open here: Svadu and Svpbmt.
 2. Zabha, fusion, move/zero elimination, larger predictor, 8-wide.
-3. Vector, then vector crypto.
+3. Fast vector pipes: 128 bits per cycle, out of order. (Correct but serial versions of all vector and vector crypto instructions are done.)
 4. Hypervisor; with vector, the large missing pieces of RVA23.
 5. Cache hierarchy, then coherence for 4 cores.
 6. Micro-op cache, stack-pointer tracking, data-dependent prefetcher with a constant-time switch.

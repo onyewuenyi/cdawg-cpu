@@ -55,7 +55,7 @@ module csr import ooo_pkg::*; (
   wire         stce = menvcfg[63];
   wire  [11:0] mip = (mipsw & {6'h3f, ~stce, 5'h1f}) | {meip, 1'b0, seip, 1'b0, mtip, 1'b0, stce && mtime >= stimecmp, 1'b0, msip, 3'b0};
   localparam logic [11:0] SINT = 12'h222;
-  localparam logic [63:0] MISA = 64'h8000_0000_0014_112f;      // RV64 ABCDFIMSU; V is set once vector floating point exists
+  localparam logic [63:0] MISA = 64'h8000_0000_0034_112f;      // RV64 ABCDFIMSUV
 
   wire [63:0] mstatus = {fs == 2'd3 || vs == 2'd3, 26'b0, 1'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 2'b0, fs, mpp, vs, spp, mpie, 1'b0, spie, 1'b0,
                          mie_, 1'b0, sie_, 1'b0};

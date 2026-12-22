@@ -379,10 +379,11 @@ module core import ooo_pkg::*; import cvw::*; (
   assign ns_v = yst == Y_EX && (y_mem || vm_v);
   logic        v_fin, v_exc, v_mexc, v_dirty, vcw, vxsat;
   logic [3:0]  v_cause;
+  logic [4:0]  v_ffl;
   logic [1:0]  vs, vxrm;
   logic [6:0]  vstart;
   xlen_t       v_rd, v_tval, vcd, vl, vtype;
-  vec vec(.clk, .rst, .go(yst == Y_EX && hop == S_VEC), .i(hu.instr), .x1(sa), .x2(sb), .von(vs != 0), .fin(v_fin), .exc(v_exc), .memexc(v_mexc),
+  vec vec(.clk, .rst, .go(yst == Y_EX && hop == S_VEC), .i(hu.instr), .x1(sa), .x2(sb), .von(vs != 0), .fon(fs != 0), .frm, .ffl(v_ffl), .fin(v_fin), .exc(v_exc), .memexc(v_mexc),
     .cause(v_cause), .rd(v_rd), .tval(v_tval), .dirty(v_dirty), .cw(vcw), .ca(hu.instr[31:20]), .cd(vcd), .vl_r(vl), .vtype_r(vtype), .vstart, .vxrm,
     .vxsat, .m_v(vm_v), .m_we(vm_we), .m_chk(vm_chk), .m_size(vm_size), .m_a(vm_a), .m_wd(vm_wd), .m_done(ns_done), .m_exc(ns_exc), .m_cause(ns_cause), .m_rd(ns_rd));
   assign clean_v = yst == Y_EX && hop == S_FENCEI && sq_idle;
@@ -537,6 +538,7 @@ module core import ooo_pkg::*; import cvw::*; (
       for (int p = 0; p < 2; p++) if (viol_v[p]) rreplay[viol_rob[p][ROBL-1:0]] <= 1;
       if (y_fin) begin
         rdone_a[hi] <= 1; rexc[hi] <= y_exc; rcause[hi] <= y_cause;
+        if (hop == S_VEC && !y_exc) rff[hi] <= v_ffl;
         rtval[hi] <= y_mem ? sa : (hop == S_VEC && v_mexc) ? v_tval : y_exc ? 64'(hu.instr) : '0;
         if (y_wr) prf[hu.pd] <= y_d;
       end

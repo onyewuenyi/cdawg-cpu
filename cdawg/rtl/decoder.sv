@@ -122,6 +122,7 @@ module decoder import ooo_pkg::*; (
           default: ;
         endcase
       end
+      7'b1110111: if (f3 == 3'b010) begin u.fu = FU_SYS; u.op = 6'(S_VEC); end else bad = 1;       // vector crypto
       7'b0000111, 7'b0100111: if (f3 == 3'd0 || f3 >= 3'd5) begin
         u.fu = FU_SYS; u.op = 6'(S_VEC); r1 = 1; r2 = i[27:26] == 2'b10;
       end else if (!i[5]) begin r1 = 1; rd = 1; fd = 1; u.fu = FU_LD; u.msize = f3[1:0]; u.fbox = 1; u.imm = immI; bad = fpill; end

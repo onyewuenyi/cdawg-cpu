@@ -7,6 +7,7 @@ CoreMark takes 154,439 cycles, against 482,759 on Wally's rv64gc running the sam
 core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
 
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm (counters read zero), Zifencei, Sstc,
+V (128-bit registers, 64-bit elements), Zvfh, Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/b, Zvksed, Zvksh,
 M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Misaligned loads and stores are handled in hardware.
 
 ## Pipeline
@@ -21,6 +22,7 @@ M/S/U modes, Sv39/Sv48/Sv57, Svade, Svinval, Svnapot, Svvptc, 16 PMP entries. Mi
 | Window | 256-entry reorder buffer, 128 loads, 64 stores, 8-wide commit |
 | Schedulers | one queue per port: 24 entries for each of 5 integer ports, 32 for each of 3 memory ports; shared queues of 32 for store data and 48 for floating point; oldest ready first; dependents of a load are woken before its hit is confirmed |
 | Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads, 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |
+| Vector | in order, one instruction at a time at the head of the reorder buffer, one element per cycle (crypto: one 128- or 256-bit group in 5 cycles) |
 | Memory | speculative loads with violation detection and a wait predictor, store forwarding |
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, one hardware page walker |
 | L1D | 32 KiB 8-way, 16 outstanding misses, PC-indexed stride prefetcher |
@@ -36,6 +38,7 @@ Setting up a new machine or a cloud session: [SESSIONS.md](SESSIONS.md).
     make TIER=small              # the 3-wide version, in build-small; run scripts take SIM=build-small/Vcdawg_top
     ./run_tests.sh [suite ...]   # riscv-arch-test, all suites
     ./run_random.sh SEED COUNT LATENCY
+    ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan
     build/Vcdawg_top [+stats] [+trace=N] [+lat=N] [+nopf] [+nocheck] prog.elf
@@ -44,8 +47,9 @@ To rebuild the architecture tests after changing the ISA, edit `MISSING` in `mak
 `../addins/riscv-arch-test` run `mise exec -- make CONFIG_FILES=$WALLY/cdawg/act/test_config.yaml`.
 
 Every committed instruction is compared with an independent C++ model (`tb/iss.h`), which
-computes floating-point results and flags with Berkeley SoftFloat and walks the page tables itself. Permissions and traps are
-not modelled there; the architecture tests cover them. CSR reads and device loads are
+computes scalar floating-point results and flags with Berkeley SoftFloat and walks the page tables itself. Permissions and traps are
+not modelled there; the architecture tests cover them. Vector results are not modelled either: the architecture tests check them, and
+`run_vrandom.sh` compares whole random programs with Sail. CSR reads and device loads are
 taken from the RTL, so those are covered only by the architecture tests.
 
 ## Known limits
@@ -55,6 +59,7 @@ taken from the RTL, so those are covered only by the architecture tests.
   The load cycle does translation, tag match, store-queue search and data selection together, so it is probably longer.
   Several paths are written for clarity, not frequency: next-fetch selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
 - Fetch covers one 64-byte line per cycle, so a tight loop that straddles two lines still takes two fetches per iteration.
+- The vector unit is complete but slow: it was built for exact results and traps first. Fast 128-bit pipes are the next step.
 - Linux has not been booted.
 - No Svadu or Svpbmt.
 - Not yet connected to Wally's uncore; the harness models memory and devices.

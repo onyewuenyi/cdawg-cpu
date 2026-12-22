@@ -12,10 +12,10 @@ typedef unsigned __int128 u128; typedef __int128 s128;
 static const u64 RAM_BASE = 0x80000000ull, RAM_SIZE = 128ull << 20;
 
 struct Iss {
-  std::vector<uint8_t> ram; u64 x[64]; unsigned fflags; int frm; u64 pc;   // x[32..63] are f0..f31
+  std::vector<uint8_t> ram; u64 x[64]; unsigned fflags; bool vfp = false; int frm; u64 pc;   // x[32..63] are f0..f31
   bool resv; u64 raddr;
   Iss() : ram(RAM_SIZE + 64) {}
-  void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; fflags = 0; frm = 0; }
+  void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; fflags = 0; frm = 0; vfp = false; }
   bool in(u64 a, int n) const { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
   u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
   void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
@@ -113,7 +113,8 @@ struct Iss {
     u64 a = x[b(i, 19, 15)], c = x[b(i, 24, 20)], npc = pc + len, r = 0; bool w = true;
     u64 immI = sx(i >> 20, 12), immU = sx(i & 0xfffff000, 32);
     // vector: results are taken from the RTL; the architecture tests check them
-    if (op == 0x57 || ((op == 7 || op == 0x27) && (f3 == 0 || f3 >= 5))) {
+    if (op == 0x57 || op == 0x77 || ((op == 7 || op == 0x27) && (f3 == 0 || f3 >= 5))) {
+      if (op == 0x57 && (f3 == 1 || f3 == 5)) vfp = true;           // may raise flags: resynchronise when they are next read
       bool toint = op == 0x57 && (f3 == 7 || (f3 == 2 && f7 >> 1 == 0x10)), tofp = op == 0x57 && f3 == 1 && f7 >> 1 == 0x10;
       if (tofp) d += 32;
       if ((toint || tofp) && d) { x[d] = hv; o.rd = d; o.val = hv; o.ext = true; }
@@ -194,6 +195,7 @@ struct Iss {
           wr(a, v, n); }
         break; }
       case 0x73: if (f3 && (i >> 20) >= 1 && (i >> 20) <= 3) {        // fflags, frm, fcsr are modelled
+          if (vfp && (i >> 20) != 2 && d) { fflags = hv & 31; vfp = false; }
           u32 n = i >> 20, src = b(i, 19, 15); u64 v = f3 & 4 ? src : a, cur = n == 1 ? fflags : n == 2 ? (u64)frm : (u64)frm << 5 | fflags;
           u64 nv = (f3 & 3) == 1 ? v : (f3 & 3) == 2 ? cur | v : cur & ~v; r = cur;
           if (n == 1) fflags = nv & 31; else if (n == 2) frm = nv & 7; else { fflags = nv & 31; frm = nv >> 5 & 7; }

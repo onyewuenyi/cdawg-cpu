@@ -17,7 +17,7 @@ y = y.replace("name: cvw-rv64gc", "name: cdawg").replace("The rv64gc configurati
 for e in MISSING:
     y = re.sub(rf"^  - \{{ name: {e}, .*\n", "", y, flags=re.M)
 # vector: 128-bit registers, 64-bit elements
-VEC = "Zve32x Zve64x Zvl32b Zvl64b Zvl128b".split()
+VEC = "V Zve32x Zve32f Zve64x Zve64f Zve64d Zvfh Zvfhmin Zvbb Zvbc Zvkb Zvkg Zvkned Zvknha Zvknhb Zvksed Zvksh Zvl32b Zvl64b Zvl128b".split()
 y, n = re.subn(r"^(  - \{ name: Zicsr, .*\n)", r"\1" + "".join(f'  - {{ name: {e}, version: "= 1.0.0" }}\n' for e in VEC), y, flags=re.M)
 assert n == 1
 y = y.replace("MSTATUS_VS_LEGAL_VALUES: [0]", """MSTATUS_VS_LEGAL_VALUES: [0, 1, 2, 3]
@@ -46,6 +46,7 @@ y = y.replace("MSTATUS_VS_LEGAL_VALUES: [0]", """MSTATUS_VS_LEGAL_VALUES: [0, 1,
   VFREDUSUM_INACTIVE_NODE_ELEMENT_BEHAVIOR: "additive_identity"
   VFREDUSUM_FINAL_NODE_ELEMENT_BEHAVIOR: "additive_identity"
   VSSTATUS_VS_EXISTS: false
+  MUTABLE_MISA_V: false
   IMPRECISE_VECTOR_TRAP_SETTABLE: false""")
 for p in PARAMS:
     y = re.sub(rf"^  {p}: .*\n", "", y, flags=re.M)
@@ -63,7 +64,9 @@ for e in MISSING:
     s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )true', r"\1false", s)
     if n != 1:
         print(f"note: {e} not switched off in sail.json ({n} matches)")
-s, n = re.subn(r'"support_level": "Disabled"', '"support_level": "Integer"', s); assert n == 1
+s, n = re.subn(r'"support_level": "Disabled"', '"support_level": "Full"', s); assert n == 1
+for e in "Zvfh Zvfhmin Zvbb Zvbc Zvkb Zvkg Zvkned Zvknha Zvknhb Zvksed Zvksh".split():
+    s, n = re.subn(rf'(\n    "{e}": \{{[^{{}}]*?"supported": )false', r"\1true", s); assert n == 1, e
 s, n = re.subn(r'"vs_legal_states": "[A-Za-z_]*"', '"vs_legal_states": "ExtContext_FourState"', s); assert n == 1
 s, n = re.subn(r'"vlen_exp": \d+', '"vlen_exp": 7', s); assert n == 1
 for k in ("vendorid", "archid", "impid"):
