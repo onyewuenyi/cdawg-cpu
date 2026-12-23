@@ -298,10 +298,37 @@ Groups, sizes and measurements are in [docs/pilot_report.md](docs/pilot_report.m
       that saves area too.
 - [ ] Then gate groups 3 to 5: instruction records in the vector pipes, scalar floating-point pipes, multiply and memory records.
 
+## Still to build: performance
+
+Slots are dispatch slots lost, from `+stats` on the big core at latency 100, over whole programs including start-up. They are the most a
+fix could recover, not a forecast. Best first; none is started.
+
+- [ ] Fetch lines for stores early. Only the oldest waiting store asks for its line. Let the next few ask too, and consider merging
+      neighbouring stores. The triad loses 52% of slots to a full store queue while the memory bus is 30% busy. Small change.
+- [ ] Study each branch: which ones mispredict, and how long each takes to resolve. Mispredictions take about 70% of slots in sort, 66% in the
+      interpreter, 62% in string scan, 31% in the sieve and 19% in CoreMark. One costs about 65 cycles in the interpreter and 11 in sort
+      (slots lost divided by mispredictions), so they need different fixes. The study decides between the next two.
+- [ ] Resolve branches sooner: run the instructions a branch depends on first. Aimed at the interpreter.
+- [ ] Turn short forward branches into conditional instructions inside the core. Aimed at sort, whose data is random. Measure with care:
+      letting the compiler use Zicond made string scan 6% slower and the interpreter 4% slower, and left sort unchanged.
+- [ ] 256 vector registers instead of 128: fp16 prefill 14,863 to 8,715 cycles, under 2% elsewhere, and it costs area. Also sum vectors in any
+      order where the standard allows it (`vfredusum`).
+- [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger ROB. Random and paged loads
+      lose 70% and 81% of slots to a full ROB. Large change. Strided loads lose 74% to registers and checkpoints; find out which first.
+
+Needed to judge these:
+
+- [ ] Estimate clock speed and area with open-source tools ([EDA.md](EDA.md)). Only work per cycle has been measured, and a gain there is a
+      loss if it slows the clock by more.
+- [ ] Add a few larger programs. The benchmarks are small, and tuning to them may not carry over.
+
+Not planned, on the evidence above: 8-wide, a micro-op cache, value prediction, bigger schedulers and simple memory renaming.
+
 ## Order of work
 
 1. Done: boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. More fusion (pairs with the same destination, compare-branch), and a study of which branches mispredict. (Move elimination, load-address
+2. Early line fetch for stores and the branch study, then the rest of "Still to build: performance". More fusion (pairs with the same
+   destination, compare-branch). (Move elimination, load-address
    fusion, two taken branches per cycle and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
