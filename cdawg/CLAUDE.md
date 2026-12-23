@@ -11,13 +11,15 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 | `make -C cdawg` | build the big core (`small`: the small one) | about 1 minute, less when little changed |
 | `make -C cdawg lint` | Verilator lint of both cores; prints FILE:LINE of new messages only | 10 s |
 | `make -C cdawg smoke` | architecture-test sample and random programs, big core | 15 s, plus the build |
+| `make -C cdawg mp` | four small cores: ordering, atomics, locks, shared lines, with every load and store checked | 1 minute, plus the build |
 | `make -C cdawg cycles` | 15 benchmarks on both cores, compared with the baseline | 1 minute |
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
-| `make -C cdawg regress` | everything, both cores | about 15 minutes, 5 when repeated with an unchanged simulator; run it in the background |
+| `make -C cdawg regress` | everything, both cores, and four small ones | about 15 minutes, 5 when repeated with an unchanged simulator; run it in the background |
 
 Linux: `cdawg/linux/build_image.sh` (Docker, 2 minutes, once), then `cdawg/run_linux.sh linux/image` (5 to 8 minutes; `CMD=workload` in front: a stress test and CoreMark too; `test`: the boot path only, seconds). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
 An architecture test that this same simulator has already passed is skipped and counted as "skipped: passed earlier"; any change to the
 simulator or the test runs it again. `RERUN=1` in front of any of these commands runs everything.
+Four cores: `CORES=4`, with `THREADS=4` for long runs (`build-small-quad-t4`); `+harts=N` starts only N of them; `cdawg/run_scale.sh` compares one with four.
 Variants: `GATING=1` (clock gating on; default off), `ASIC=1` (latch-based gates), `CHECK=1` (assertions, random data in idle gated registers).
 Each has its own folder, such as `build-gated-check`. There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.md)).
 
@@ -60,6 +62,8 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 
 - The simulator is built with `--noassert` and has no X values: assertions in the RTL run only in `CHECK=1` builds.
 - zsh does not split variables into words: `make $V` with `V="A=1 B=1"` sets A to `1 B=1`.
+- With four cores, the model judges a store when the cache is written, not when it commits, and a load against the last 64 cycles (`tb/smp.h`).
+- A line that many cores want must reach each of them in turn: anything that picks a request in the L2 has to be fair.
 - The checking model does not cover vector results, traps or CSR reads. The architecture tests and `run_vrandom.sh` do.
 - Sail is the reference for vector sums, so floating-point reductions add in element order.
 - `vdot4*` is a draft and off until bit 0 of CSR 0x7c0 is set. Only `run_vdot.sh` tests it.

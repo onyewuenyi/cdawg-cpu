@@ -97,7 +97,9 @@ module ptw import ooo_pkg::*; (
   // first-stage entries can name guest physical addresses that the second stage is too narrow for
   wire         wide  = st == P_G && (c.gmode == 2'd0 ? gpa[63:41] != 0 : c.gmode == 2'd1 ? gpa[63:50] != 0 : gpa[63:59] != 0);
   assign m_v  = (st inside {P_PTE, P_G} || m_we) && !bad && !wide;
-  assign m_wd = ing ? q.gupd : q.upd;
+  // set the bits in the entry as it is now, and only if it is otherwise the one that was read: another core may have changed it
+  wire xlen_t  want  = ing ? q.gupd : q.upd;
+  assign m_wd = ((m_d ^ want) & ~64'hc0) == '0 ? m_d | want : m_d;
   // the entry just read
   wire         pbe    = ing ? c.gpbmte : c.pbmte;
   wire [2:0]   lv     = ing ? glvl : lvl;

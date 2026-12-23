@@ -1,6 +1,17 @@
 // ooo_pkg.sv - shared types and sizing for the CDAWG out-of-order core
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 package ooo_pkg;
+  // ---- cores that share the L2 ----
+`ifdef CDAWG_QUAD
+  localparam int NC     = 4;
+  localparam int L2S    = 13;          // log2 sets of the L2: 8 ways of 64 bytes, 4 MiB
+  localparam int L2LAT  = 16;          // cycles of an L2 hit inside the L2, a guess for its size
+`else
+  localparam int NC     = 1;
+  localparam int L2S    = 10;          // 512 KiB
+  localparam int L2LAT  = 10;
+`endif
+  localparam int HTL    = NC > 1 ? $clog2(NC) : 1;
   // ---- machine width and window ----
   localparam int FH     = 16;          // halfwords in a fetch block (32 bytes)
   localparam int NALU   = 4;           // integer execution pipes (0,1 also resolve branches; 2 starts divides; 3 multiplies)
@@ -262,7 +273,14 @@ package ooo_pkg;
     logic v; logic [BTAG-1:0] tag; logic [3:0] ofs; btype_t bt; logic [47:0] tgt;
   } btb_t;
   // L1 data cache lookup
-  typedef struct packed {logic hit; logic [2:0] way;} look_t;
+  typedef struct packed {logic hit, wr; logic [2:0] way;} look_t;       // wr: this core may write the line
+  // L1D to L2 besides requests: an answer to a probe; with the line; the line stays writable in L1
+  typedef struct packed {logic ack, dat, keep;} wbk_t;
+  // L2 to L1D: a line, which may be written (wr), or a probe: give up the line (inv) or only the right to write it
+  typedef struct packed {logic pr, inv, wr; logic [5:0] id; logic [511:0] d;} l1r_t;
+  // for the test harness: a write of the data cache by a store or atomic (ns: by the instruction at the head; z: clear the line; x: the
+  // bytes past the end of the line go to line l2), and one by the page walker
+  typedef struct packed {logic v, ns, z, x; logic [63:0] a; logic [57:0] l2; logic [127:0] d; logic [15:0] bm; logic pv; logic [63:0] pa, pd;} memw_t;
   function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
   function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction     // vector instruction for the serial unit
   function automatic hist_t push_hist(input hist_t h, input logic [63:0] epc, input logic [63:0] tgt);

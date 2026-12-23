@@ -7,6 +7,7 @@
 #include <cstring>
 #include <vector>
 #include "fpmodel.h"
+#include "smp.h"
 typedef uint64_t u64; typedef int64_t s64; typedef uint32_t u32; typedef int32_t s32;
 typedef unsigned __int128 u128; typedef __int128 s128;
 static const u64 RAM_BASE = 0x80000000ull, RAM_SIZE = 128ull << 20;
@@ -14,11 +15,25 @@ static const u64 RAM_BASE = 0x80000000ull, RAM_SIZE = 128ull << 20;
 struct Iss {
   std::vector<uint8_t> ram; u64 x[64]; unsigned fflags; bool vfp = false; int frm; u64 pc;   // x[32..63] are f0..f31
   bool resv; u64 raddr;
+  // with several cores: the shared memory, this core's stores that are not in it yet, the one being executed, and what an atomic did
+  Smp* g = nullptr; std::deque<Store> pend; Store cur; Atom at; bool rlost = false; std::string bad;
   Iss() : ram(RAM_SIZE + 64) {}
   void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; fflags = 0; frm = 0; vfp = false; }
   bool in(u64 a, int n) const { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
-  u64 rd(u64 a, int n) const { u64 v = 0; if (in(a, n)) memcpy(&v, &ram[a - RAM_BASE], n); return v; }
-  void wr(u64 a, u64 v, int n) { if (in(a, n)) memcpy(&ram[a - RAM_BASE], &v, n); }
+  u64 rd(u64 a, int n) const { u64 v = 0; if (!in(a, n)) return v;
+    if (!g) { memcpy(&v, &ram[a - RAM_BASE], n); return v; }
+    memcpy(&v, &g->mem[a - RAM_BASE], n);
+    for (auto& s : pend) for (int k = 0; k < s.n; k++) if (s.pa[k] - a < (u64)n) ((uint8_t*)&v)[s.pa[k] - a] = s.b[k];
+    return v; }
+  void wr(u64 a, u64 v, int n) { if (!in(a, n)) return; if (g) { for (int k = 0; k < n; k++) cur.add(a + k, (uint8_t)(v >> 8 * k)); } else memcpy(&ram[a - RAM_BASE], &v, n); }
+  // a load by one of several cores: the RTL's value hv counts if every byte is from this core's newest waiting store to it, or was in
+  // memory a moment ago
+  u64 seen(u64 a, u64 v, u64 hv, int n) const {
+    if (!g || !((v ^ hv) << (64 - 8 * n))) return v;
+    for (int k = 0; k < n; k++) { u64 p = tr(a + k, dprv); uint8_t b = (uint8_t)(hv >> 8 * k); bool own = false, ok = false;
+      for (auto& s : pend) for (int j = 0; j < s.n; j++) if (s.pa[j] == p) { own = true; ok = s.b[j] == b; }
+      if (!(own ? ok : g->was(p, b))) return v; }
+    return n == 8 ? hv : hv & ((1ull << 8 * n) - 1); }
   // virtual accesses: the model walks the page tables itself; permissions are left to the architecture tests
   u64 satp = 0, vsatp = 0, hgatp = 0; int prv = 3, dprv = 3; bool virt = false, dvirt = false; int dpmm = 0;
   // one stage; for the second one top is 2: its root table is four pages long
@@ -118,7 +133,7 @@ struct Iss {
   struct Out { u32 instr; int rd; u64 val; bool ext; };   // ext: value must come from the RTL
   // Execute one instruction; hv is the RTL's result, used when the model cannot know it
   Out step(u64 hv) {
-    Out o{0, 0, 0, false};
+    Out o{0, 0, 0, false}; cur.n = 0;
     u32 i = fetch16(pc); int len = 2;
     if ((i & 3) == 3) { i |= fetch16(pc + 2) << 16; len = 4; } else i = expand(i);
     o.instr = i;
@@ -141,8 +156,8 @@ struct Iss {
       case 0x63: { bool t = f3 == 0 ? a == c : f3 == 1 ? a != c : f3 == 4 ? (s64)a < (s64)c : f3 == 5 ? (s64)a >= (s64)c : f3 == 6 ? a < c : a >= c;
                    if (t) npc = pc + sx(b(i, 31, 31) << 12 | b(i, 7, 7) << 11 | b(i, 30, 25) << 5 | b(i, 11, 8) << 1, 13); w = false; break; }
       case 0x03: { u64 ad = a + immI; int n = 1 << (f3 & 3);
-                   if (!vin(ad, n)) { o.ext = true; r = hv; } else { r = vrd(ad, n, dprv); if (f3 < 3) r = sx(r, 8 * n); } break; }
-      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!vin(ad, n)) { o.ext = true; r = hv; } else r = n == 8 ? vrd(ad, 8, dprv) : vrd(ad, n, dprv) | ~0ull << 8 * n; d += 32; break; }
+                   if (!vin(ad, n)) { o.ext = true; r = hv; } else { r = seen(ad, vrd(ad, n, dprv), hv, n); if (f3 < 3) r = sx(r, 8 * n); } break; }
+      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!vin(ad, n)) { o.ext = true; r = hv; } else { r = seen(ad, vrd(ad, n, dprv), hv, n); if (n < 8) r |= ~0ull << 8 * n; } d += 32; break; }
       case 0x27: vwr(a + sx(f7 << 5 | d, 12), x[32 + b(i, 24, 20)], 1 << f3); w = false; break;
       case 0x43: case 0x47: case 0x4b: case 0x4f: case 0x53: { bool isint;
         r = Fp::exec(i, x[32 + b(i, 19, 15)], x[32 + b(i, 24, 20)], x[32 + (i >> 27)], a, frm, fflags, isint); if (!isint) d += 32; break; }
@@ -197,16 +212,23 @@ struct Iss {
         bool uwop = W && (((!im) && (k == 0x10 || k == 4)) || (im && f3 == 1 && (k & ~1u) == 4));
         if (W && !uwop) r = sx(r, 32);
         break; }
-      case 0x0f: if (f3 == 2 && i >> 20 == 4) for (int k = 0; k < 64; k += 8) vwr((a & ~63ull) + k, 0, 8);        // cbo.zero
+      case 0x0f: if (f3 == 2 && i >> 20 == 4 && g) { if (!at.v || !at.z || at.pa != (tr(a & ~63ull, dprv))) bad = "cbo.zero did not clear the line"; }
+                 else if (f3 == 2 && i >> 20 == 4) for (int k = 0; k < 64; k += 8) vwr((a & ~63ull) + k, 0, 8);        // cbo.zero
                  w = false; break;
       case 0x2f: { int n = 1 << (f3 & 3); u32 f5 = i >> 27; a = tr(a, dprv); u64 old = sx(rd(a, n), 8 * n), q = sx(c, 8 * n);
+        if (g) {                                        // the RTL has done it already: judge what it did
+          u64 m = n == 8 ? ~0ull : 0xffffffffull; auto done = [&](u64 nv) { return at.v && at.pa == a && at.n == n && !((at.neu ^ nv) & m); };
+          if (f5 == 2) { r = sx(seen(x[b(i, 19, 15)], old, hv, n), 8 * n); resv = true; rlost = false; raddr = a >> 3; break; }
+          if (f5 == 3) { r = !at.v; if (at.v && !(resv && raddr == a >> 3 && !rlost)) bad = "SC succeeded without a valid reservation";
+            else if (at.v && !done(c)) bad = "SC wrote something else"; resv = false; break; }
+          old = sx(at.old, 8 * n); }
         if (f5 == 2) { r = old; resv = true; raddr = a >> 3; }
-        else if (f5 == 3) { bool ok = resv && raddr == a >> 3; if (ok) wr(a, c, n); r = !ok; resv = false; }
+        else if (f5 == 3) { bool ok = resv && raddr == a >> 3 && !(d && hv == 1); if (ok) wr(a, c, n); r = !ok; resv = false; }
         else { u64 v = 0; r = old; u64 uo = n == 4 ? (u32)old : old, uq = n == 4 ? (u32)q : q;
           switch (f5) { case 0: v = old + q; break; case 1: v = q; break; case 4: v = old ^ q; break; case 12: v = old & q; break; case 8: v = old | q; break;
             case 16: v = (s64)old < (s64)q ? old : q; break; case 20: v = (s64)old < (s64)q ? q : old; break;
             case 24: v = uo < uq ? old : q; break; default: v = uo < uq ? q : old; }
-          wr(a, v, n); }
+          if (!g) wr(a, v, n); else if (!at.v || at.pa != a || at.n != n || (n == 8 ? at.neu != v : (u32)at.neu != (u32)v)) bad = "atomic wrote something else"; }
         break; }
       case 0x73: if (f3 && (i >> 20) >= 1 && (i >> 20) <= 3) {        // fflags, frm, fcsr are modelled
           if (vfp && (i >> 20) != 2 && d) { fflags = hv & 31; vfp = false; }
@@ -220,6 +242,7 @@ struct Iss {
     }
     if (w && d) { x[d] = r; o.rd = d; o.val = r; }
     pc = npc;
+    if (g) { if (cur.n) pend.push_back(cur); at.v = false; }
     return o;
   }
 };

@@ -24,14 +24,14 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `vfred` | floating-point sums |
 | | `vec`, `vfest` | serial engine for uncommon vector instructions; also holds the vector registers and vector CSRs |
 | `mem` | `lsu` | load and store pipes, load and store queues, miss registers, atomics, uncached accesses |
-| | `dcache` | L1 data cache, 32 KiB, with write-back buffer |
+| | `dcache` | L1 data cache, 32 KiB, with write permission per line and an ordered queue for write-backs and answers to L2 |
 | | `mem_dep_pred`, `stride_prefetch` | loads that must wait for a store; prefetcher |
 | | `tlb`, `ptw` | first-level TLB; page walker with the second-level TLB |
-| `l2` | `l2` | L2 cache and stream prefetcher |
+| `l2` | `l2` | L2 cache, stream prefetchers, and the directory that keeps the L1 data caches of several cores coherent |
 | `common` | `ooo_pkg`, `vpipe_pkg` | sizes, shared types, gating switches |
 | | `gated_regs`, `clock_gate`, `operand_isolate` | registers clocked only when needed; the clock gate for ASIC builds; idle logic inputs held at zero |
 
-`cdawg_top.sv` joins the core and the L2; the harness in `tb` models memory and devices. `fe/vfields.svh` is included by `vdec`, `vpipe`
+`cdawg_top.sv` joins one core or four and the L2; the harness in `tb` models memory and devices. `fe/vfields.svh` is included by `vdec`, `vpipe`
 and `vec`.
 
 ## Kept together on purpose

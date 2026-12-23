@@ -1,13 +1,13 @@
 #!/bin/bash
 # The full check, about 15 minutes with 9 processes: every architecture test on the big core, selected suites on the small one, random
-# programs on both, and the cycle counts.  usage: [SEED=n] [BIG=sim] [SMALL=sim] run_regress.sh
+# programs on both, four small cores together, and the cycle counts.  usage: [SEED=n] [BIG=sim] [SMALL=sim] [QUAD=sim] run_regress.sh
 # Use a new SEED to test new random programs.  BIG and SMALL name other simulators, such as build-gated/Vcdawg_top.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
 [ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 s=${SEED:-1}; T=$(mktemp -d)
 # copies, so that a rebuild during the run cannot change what is being tested
-cp "${BIG:-build/Vcdawg_top}" "$T/big" && cp "${SMALL:-build-small/Vcdawg_top}" "$T/small" || exit 1
+cp "${BIG:-build/Vcdawg_top}" "$T/big" && cp "${SMALL:-build-small/Vcdawg_top}" "$T/small" && cp "${QUAD:-build-small-quad/Vcdawg_top}" "$T/quad" || exit 1
 part() { local n=$1; shift; "$@" > "$T/$n.txt" 2>&1; echo $? > "$T/$n.rc"; echo "[$([ "$(cat "$T/$n.rc")" = 0 ] && echo pass || echo FAIL)] $n: $(tail -1 "$T/$n.txt")"; }
 SIM=$T/big JOBS=5 part arch-big ./run_tests.sh &
 SIM=$T/small JOBS=2 part arch-small ./run_tests.sh I M F D V Zvfh Zvfhmin Zba Zbb Zbs Zaamo Zalrsc H S Sm Interrupts &
@@ -16,6 +16,7 @@ SIM=$T/small JOBS=2 part arch-small ./run_tests.sh I M F D V Zvfh Zvfhmin Zba Zb
   SIM=$T/big GEN=vflow part vflow-big ./run_vrandom.sh $((s + 200)) 60 60; SIM=$T/small GEN=vflow part vflow-small ./run_vrandom.sh $((s + 300)) 40 60
   SIM=$T/big part vrand-big ./run_vrandom.sh $((s + 400)) 20 60
   part vdot-big ./run_vdot.sh "$T/big"; part vdot-small ./run_vdot.sh "$T/small"
+  SIM=$T/quad part four-cores ./run_mp.sh "$s" 10
   part cycles ./run_cycles.sh "$T/big" "$T/small"; } &
 wait
 # the suites and their sizes must be those of the baseline: a missing test is a failure too

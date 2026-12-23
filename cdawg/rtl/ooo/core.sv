@@ -6,6 +6,7 @@
 module core import ooo_pkg::*; import cvw::*; (
   input  logic               clk, rst,
   input  logic [63:0]        reset_pc,
+  input  logic [HTL-1:0]     hartid,
   input  logic               nopf,            // switch off the data prefetcher
   input  logic               mtip, msip, meip, seip,
   input  logic [63:0]        mtime,
@@ -20,12 +21,12 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic               d_v, d_we,
   output logic [57:0]        d_line,
   output logic [511:0]       d_wd,
-  output logic [4:0]         d_id,
-  output logic               d_fl, d_inv,
+  output logic [5:0]         d_id,
+  output logic               d_fl, d_inv, d_m,
+  output wbk_t               d_wk,
   input  logic               d_fdone,
   input  logic               d_rdy, dr_v,
-  input  logic [4:0]         dr_id,
-  input  logic [511:0]       dr_d,
+  input  l1r_t               dr,
   output logic               dr_rdy,
   // uncached
   output logic               io_v, io_we,
@@ -57,6 +58,7 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic               tr_vst,          // vector element store
   output logic [63:0]        tr_vsa, tr_vsd,
   output logic [1:0]         tr_vss,
+  output memw_t              mw,              // writes of the data cache
   output logic [2:0]         td_n,            // for the stall breakdown: instructions dispatched, and why slots were lost
   output logic [3:0]         td_why,
   output logic [15:0]        ev
@@ -407,9 +409,9 @@ module core import ooo_pkg::*; import cvw::*; (
   logic  [NLD:0] lw_v;                                  // vector load about to deliver its data
   logic  [NLD:0] wb_v, wb_rdv, lx_v, lx_pf;  preg_t [NLD:0] wb_p;  xlen_t [NLD:0] wb_d, lx_tval;  robid_t [NLD:0] wb_rob, lx_rob;
   logic          sta_v;  robid_t sta_rob;
-  logic  [1:0]   viol_v; robid_t [1:0] viol_rob;
+  logic  [1:0]   viol_v; robid_t [1:0] viol_rob; logic [NLQ-1:0] lost_v; robid_t [NLQ-1:0] lost_rob;
   logic  [3:0]   cm_ld, cm_st;
-  logic          ns_v, ns_done, ns_exc, clean_v, clean_done, sq_idle, io_busy;
+  logic          ns_v, ns_done, ns_exc, sq_idle, io_busy;
   logic  [3:0]   ns_cause;
   xlen_t         sa, sb, ns_rd;
   logic  [7:0]   svl;                                   // vl for the instruction at the head
@@ -430,10 +432,10 @@ module core import ooo_pkg::*; import cvw::*; (
     .cs_i, .cs_a(tr_vsl), .cs_l(tr_vsp), .cs_d(tr_vsq), .cs_m(tr_vsm),
     .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .sp_v, .sp_p, .sp_bad, .sp_bp, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
     .tlb_fill(dw_fill), .wks_v(dw_busy), .wks_ns(dw_bns), .wks_vpn(dw_vpn), .walk_id(dw_id), .tlb_e, .walk_v(dw_v), .walk_va(dw_va), .walk_ns(dw_ns), .ns_ctx, .ns_hv(y_hv), .ns_hx(y_hx), .ns_mis(hl_mis), .pw_v, .pw_we, .pw_pa, .pw_wd, .pw_ack, .pw_d, .ns_cbo(hu.instr[22:20]), .l2_fl(d_fl), .l2_inv(d_inv), .l2_fdone(d_fdone),
-    .viol_v, .viol_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(hop == S_VEC ? (vm_we ? S_VST : S_VLD) : hop == S_HLV ? S_VLD : hop == S_HSV ? S_VST : hop), .ns_chk(hop == S_VEC ? vm_chk : hl_chk), .ns_f5(hop == S_VEC || y_hv ? 5'b11111 : hu.instr[31:27]),
-    .ns_size(hop == S_VEC ? vm_size : hl_mis ? 2'd0 : hu.msize), .ns_addr(ns_a), .ns_wd(hop == S_VEC ? vm_wd : y_hv ? sb >> {hl_k, 3'b0} : sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .clean_v, .clean_done, .sq_idle, .io_busy,
+    .viol_v, .viol_rob, .lost_v, .lost_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(hop == S_VEC ? (vm_we ? S_VST : S_VLD) : hop == S_HLV ? S_VLD : hop == S_HSV ? S_VST : hop), .ns_chk(hop == S_VEC ? vm_chk : hl_chk), .ns_f5(hop == S_VEC || y_hv ? 5'b11111 : hu.instr[31:27]),
+    .ns_size(hop == S_VEC ? vm_size : hl_mis ? 2'd0 : hu.msize), .ns_addr(ns_a), .ns_wd(hop == S_VEC ? vm_wd : y_hv ? sb >> {hl_k, 3'b0} : sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .sq_idle, .io_busy,
     .io_v, .io_we, .io_addr, .io_wd, .io_size, .io_ack, .io_rd, .l2_v(d_v), .l2_we(d_we), .l2_line(d_line), .l2_wd(d_wd),
-    .l2_id(d_id), .l2_rdy(d_rdy), .f_v(dr_v), .f_id(dr_id), .f_d(dr_d), .f_rdy(dr_rdy), .ev_dmiss(ev[2]), .ev_pf(ev[3]), .ev_fwd(ev[4]),
+    .l2_id(d_id), .l2_rdy(d_rdy), .l2_m(d_m), .l2_wk(d_wk), .hartid, .mw, .lr_v(dr_v), .lr(dr), .lr_rdy(dr_rdy), .ev_dmiss(ev[2]), .ev_pf(ev[3]), .ev_fwd(ev[4]),
     .vs_v(tr_vst), .vs_a(tr_vsa), .vs_d(tr_vsd), .vs_s(tr_vss), .dr_v(st_v), .dr_addr(st_addr), .dr_data(st_data), .dr_size(st_size));
 
   // ------------------------------------------------------------------ system operations, run at the head
@@ -514,7 +516,6 @@ module core import ooo_pkg::*; import cvw::*; (
     .cause(v_cause), .rd(v_rd), .tval(v_tval), .dirty(v_dirty), .cw(vcw), .ca(hu.instr[31:20]), .cd(vcd), .vl(svl), .vlw(v_vlw), .vld(v_vld), .vtype_r(vtype), .vt(avt[7:0]), .vill(avt[8]), .vtw, .vtd,
     .mp(vmp), .fr_p(vrp), .fr_d(vrd), .fw_v(vwv), .fw_p(vwp), .fw_d(vwd), .vstart, .vxrm,
     .vxsat, .m_v(vm_v), .m_we(vm_we), .m_chk(vm_chk), .m_size(vm_size), .m_a(vm_a), .m_wd(vm_wd), .m_done(ns_done), .m_exc(ns_exc), .m_cause(ns_cause), .m_rd(ns_rd));
-  assign clean_v = yst == Y_EX && hop == S_FENCEI && sq_idle;
   always_comb begin
     y_fin = 0; y_exc = 0; y_cause = 5'd2; y_d = csr_rd;
     if (yst == Y_EX) case (hop)
@@ -527,7 +528,7 @@ module core import ooo_pkg::*; import cvw::*; (
       S_HLV, S_HSV: begin y_fin = hlv_ill || (ns_done && (ns_exc || (hl_end && !hl_chk))); y_exc = hlv_ill || ns_exc; y_cause = hlv_ill ? icause(virt) : 5'(ns_cause);
                           y_d = hlext(hl_r, hu.msize, hu.instr[20]); end
       S_FENCE:  y_fin = sq_idle;
-      S_FENCEI: y_fin = clean_done;
+      S_FENCEI: y_fin = sq_idle;                            // fetches find newer data in any data cache through L2
       S_VEC:    begin y_fin = v_fin; y_exc = v_exc; y_cause = 5'(v_cause); y_d = v_rd; end
       S_CBO:    begin y_fin = cbo_ill || ns_done; y_exc = cbo_ill || ns_exc; y_cause = cbo_ill ? icause(cbo_vir) : 5'(ns_cause); end
       default:  begin y_fin = ns_done; y_exc = ns_exc; y_cause = 5'(ns_cause); y_d = ns_rd; end
@@ -536,7 +537,7 @@ module core import ooo_pkg::*; import cvw::*; (
   end
   xlen_t yret;
   always_ff @(posedge clk) begin
-    ic_inval <= yst == Y_EX && hop == S_FENCEI && clean_done && !rst;
+    ic_inval <= yst == Y_EX && hop == S_FENCEI && sq_idle && !rst;
     if (rst || cf) yst <= Y_IDLE;
     else case (yst)
       Y_IDLE: if (head_v && hu.fu == FU_SYS && !cr[0].done_a && !irq_take && !trap) begin
@@ -551,7 +552,7 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NHEV-1:0][3:0] hev;
   logic [4:0] fp_fl;
   logic       fp_dirty;
-  csr csr(.clk, .rst, .dot_en, .acc(yst == Y_EX && y_csr && y_csrgo), .addr(hu.instr[31:20]), .op(hop == S_CSRRW ? 2'd0 : hop == S_CSRRS ? 2'd1 : 2'd2),
+  csr csr(.clk, .rst, .hartid, .dot_en, .acc(yst == Y_EX && y_csr && y_csrgo), .addr(hu.instr[31:20]), .op(hop == S_CSRRW ? 2'd0 : hop == S_CSRRS ? 2'd1 : 2'd2),
     .wen(y_wen), .wdata(hu.instr[14] ? 64'(hu.instr[19:15]) : sa), .rdata(csr_rd), .illegal(csr_ill), .virtual_(csr_vir),
     .trap, .trap_int, .trap_cause(trap_int ? 5'(irq_cause) : cr[0].cause), .trap_pc(hu.pc), .trap_val(trap_int ? '0 : cr[0].tval), .trap_vec,
     .trap_val2(gpf ? fgpa >> 2 : '0), .trap_inst(gpf && fimp != 0 ? (fimp == 2'd1 ? 64'h3000 : 64'h3020) : '0), .trap_gva(!trap_int && fgva),
@@ -671,7 +672,7 @@ module core import ooo_pkg::*; import cvw::*; (
     for (int p = 0; p < NSTD; p++) sd_rob[p] = rs[p].rob;
   end
   rob #(.ND(NDN), .NF(NFF), .NB(NBN)) rob(.clk, .rst, .ren_go, .dqv, .ru, .dn_v, .dn_rob, .ff_v, .ff_rob, .ff_d, .br_v, .br_taken(ex_taken), .br_misp(NALU'(bmis)), .br_rob, .br_tgt(ex_tgt),
-    .lx_v, .lx_rob, .lx_tval, .lx_cause, .bn_v, .bn_rob, .viol_v, .viol_rob, .sd_v, .sd_rob,
+    .lx_v, .lx_rob, .lx_tval, .lx_cause, .bn_v, .bn_rob, .viol_v, .viol_rob, .lost_v, .lost_rob, .sd_v, .sd_rob,
     .hd_v(y_fin), .hd_exc(y_exc), .hd_cause(y_cause), .hd_ffv(hop == S_VEC && !y_exc), .hd_ff(v_ffl),
     .hd_tval(y_mem ? ns_a : y_hv && !hlv_ill ? (y_exc ? ns_a : '0) : (hop == S_VEC && v_mexc) ? pm(v_tval, dctx) : y_exc ? 64'(hu.instr) : '0),
     .hc_v(rw_v && rw_done && rw_res[1]), .hc_cause(rw_res == 2'd3 ? cr[0].cause + 5'd8 : cr[0].cause == 5'd12 ? 5'd1 : cr[0].cause == 5'd13 ? 5'd5 : 5'd7),
@@ -729,7 +730,7 @@ module core import ooo_pkg::*; import cvw::*; (
     else if (sqid_t'(sq_tail - sq_head) > sqid_t'(NSQ - DW)) td_why = 4'd10;
     else td_why = 4'd11;                                                          // registers or checkpoints
   end
-  assign ev[5] = kill.valid; assign ev[6] = |viol_v; assign ev[7] = cf;
+  assign ev[5] = kill.valid; assign ev[6] = |viol_v || |lost_v; assign ev[7] = cf;
   assign ev[8] = ren_go; assign ev[9] = |dqv && !ren_go; assign ev[10] = !(|dqv);
   assign ev[11] = rob_n > robid_t'(NROB - DW); assign ev[12] = !(iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy);
   assign ev[13] = |dw_busy;                                                       // data page walk under way

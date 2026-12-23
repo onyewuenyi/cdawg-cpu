@@ -27,7 +27,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 64-entry load queue, 48-entry store queue | 128 and 64, already larger; kept | done |
 | Store-set prediction, zero-cycle forwarding | PC-indexed store distance with confidence, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
-| L2 up to 8 MB, ECC, shared by 4 coherent cores | 512 KB, private, no ECC | part |
+| L2 up to 8 MB, ECC, shared by 4 coherent cores | 4 MB shared by 4 coherent cores (`CORES=4`), 512 KB with one core; no ECC | part |
 | 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; 4 data page walks and 1 instruction walk at once; Sv39/48/57, Svnapot, Svinval | done |
 | Stride and stream prefetch | both | done |
 | Data-dependent prefetcher | - | todo |
@@ -183,7 +183,7 @@ resources and heterogeneous cores. Ranked by what was measured here:
 | Adaptive queue and miss limits | a larger window gained under 1% almost everywhere | wait; would save energy more than time |
 | Gather and scatter at speed | not measured | add a kernel first |
 | Energy per instruction | not measured | the counters below, still to build |
-| Core tiers, workload classification, coherence, CXL | needs more than one core | after coherence |
+| Core tiers, workload classification, CXL | needs more than one core | possible now that four cores are coherent; big and small together first |
 | SMT | not measured | core tiers preferred |
 
 The agenda expects decode to be limited by memory bandwidth. On this core it is not, yet: with the first items done, fp32 decode
@@ -206,17 +206,50 @@ physical registers instead of 512, and schedulers, queues and predictor tables a
 
 Area, energy and clock speed have not been measured for either.
 
+## Four coherent cores
+
+`make CORES=4` builds four cores of either size that share a 4 MiB L2 (`TIER=small` for the small ones). The L2 records which L1 data caches hold a line
+and which core may write it; it takes a line back before another core writes it. One core uses the same logic with a 512 KiB L2.
+A load that ran early on a line that another core has taken since runs again, so loads appear in program order. L2 hits
+take 16 cycles inside a 4 MiB L2 and 10 inside a 512 KiB one. Both are guesses: neither has been laid out.
+
+The same work on one core and on four (`run_scale.sh`, memory latency 100, cycles):
+
+| Work | Small, one | Small, four | Speedup | Big, one | Big, four | Speedup |
+|---|---|---|---|---|---|---|
+| Matrix multiply, shared inputs | 264,101 | 67,845 | 3.89 | 185,780 | 47,493 | 3.91 |
+| Triad over 6 MiB | 1,022,820 | 318,948 | 3.21 | 992,492 | 315,081 | 3.15 |
+| Private sums, one atomic each | 114,402 | 31,356 | 3.65 | 107,655 | 27,351 | 3.94 |
+| Nothing but atomics on one counter | 20,042 | 45,000 | 0.45 | 20,040 | 45,141 | 0.44 |
+| A lock and its data, passed around | 21,105 | 61,371 | 0.34 | 18,103 | 60,153 | 0.30 |
+
+The last two cannot run in parallel; they show what moving a line between cores costs: 11 cycles per atomic, 60 per locked section.
+
+What it costs one core: under 1% on most programs, 3.0% on a 256-byte stride and 3.7% on the triad (412,889 to 428,308 cycles; small
+core 1.2%). In the triad, stores wait longer for a place in the store queue. The likely reason, not separated further, is that the L2
+now takes a line back from the L1 before it replaces it.
+
+Checked by `bench/mp.c` (`run_mp.sh`): ordering patterns, atomics, locks, shared lines, accesses that cross lines, cache-block operations,
+lines replaced in L2, and code written by another core. Every load, store and atomic of all four cores is also compared with one
+shared model of memory. A load may return a value that was replaced in the last 64 cycles; an older one is an error. Bugs this found:
+a stale load that committed in the very cycle it was found out, two cores swapping the halves of a line-crossing access for ever,
+and a core that never got its turn at a contended line.
+
 ## Still to verify
 
 - [x] Boot Linux on the CDAWG core. Linux 6.18.70 with OpenSBI 1.8.1 and a BusyBox shell boots, logs in and runs a command on both
-      cores, every instruction checked against the model: big 23,793,233 cycles (7.5 minutes to simulate), small 26,533,814 (5.5).
-      Built by `linux/build_image.sh`, run by `run_linux.sh linux/image`. No change to the core was needed. Not covered: more than
-      one core, storage or network devices, long workloads, and Wally's own Buildroot image.
+      cores, every instruction checked against the model (first boot, with the earlier L2 and kernel): big 23,793,233 cycles (7.5 minutes to simulate), small 26,533,814 (5.5).
+      Built by `linux/build_image.sh`, run by `run_linux.sh linux/image`. No change to the core was needed. Not covered: storage or network devices, long workloads, and Wally's own Buildroot image.
 - [x] Programs under Linux, on both cores: `linux/stress.c` (10 self-checking tests: task switches with integer, floating-point and
       vector state, copy on write, protection faults, 2 MiB pages, pipes, code written at run time, signals, threads, files, running
       programs) and CoreMark, whose results are correct (30 iterations: big 106 ms, small 135 ms at 30 MHz; too short for a
       score, and not the bare-metal build). The model takes the privilege mode, page table base and trap targets from the core, so
       wrong traps are caught by the stress test's own checks, not by the model.
+- [x] Linux on four small cores: all four come online, 36,520,851 cycles to log in and run a command, 212,949,644 instructions
+      checked (25 minutes to simulate with four threads). The kernel is
+      now built for several cores, which makes it longer to boot on one: big 28,704,616 cycles, small 32,456,740. With the earlier kernel the
+      big core takes 24,701,371, 3.8% more than before the L2 was shared; with the new kernel the earlier RTL takes 30,602,970.
+      The stress test has not finished on four cores yet.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 
@@ -244,6 +277,6 @@ Groups, sizes and measurements are in [docs/pilot_report.md](docs/pilot_report.m
    fusion, two taken branches per cycle and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
-5. Cache hierarchy, then coherence for 4 cores.
+5. (Done: an L2 shared by 4 coherent cores.) Next: big and small cores in one cluster, a cache between L1D and L2, ECC, and Linux on four big cores.
 6. Stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
 7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point.

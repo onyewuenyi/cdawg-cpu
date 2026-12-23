@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lint both cores with Verilator, and the big one with clock gating too.  usage: run_lint.sh [changed file]
+# Lint both cores with Verilator, the big one with clock gating too, and four of each.  usage: run_lint.sh [changed file]
 # Prints FILE:LINE for every warning that is not in docs/lint_known.txt and fails if there is one.  With a file, its own come first.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
@@ -7,12 +7,13 @@ cd "$(dirname "$0")" || exit 1
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 make -s print-lint > "$T/args" || exit 1
 i=0
-for t in "" "+define+CDAWG_SMALL" "+define+CDAWG_GATING +define+CDAWG_ASIC" "+define+CDAWG_GATING +define+CDAWG_CHECK"; do i=$((i + 1))
+for t in "" "+define+CDAWG_SMALL" "+define+CDAWG_GATING +define+CDAWG_ASIC" "+define+CDAWG_GATING +define+CDAWG_CHECK" \
+  "+define+CDAWG_QUAD +define+CDAWG_CHECK" "+define+CDAWG_QUAD +define+CDAWG_SMALL"; do i=$((i + 1))
   xargs verilator --lint-only -Wno-fatal $t < "$T/args" > "$T/log$i" 2>&1 || echo "%Error: verilator failed ($t)" >> "$T/log$i" &
 done; wait
-# one line per message, without line numbers or the build machine's paths, so that unrelated edits do not make an old warning look new
+# one line per message, the same for each of several cores, without line numbers or the build machine's paths, so that unrelated edits do not make an old warning look new
 W="$(cd .. && pwd)/"
-cat "$T"/log* | grep '^%\(Warning\|Error\)' | sed "s|$W||g; s|^\(%[A-Za-z]*[-A-Z]*: \)rtl/|\1cdawg/rtl/|" | sort -u > "$T/all"
+cat "$T"/log* | grep '^%\(Warning\|Error\)' | sed "s|$W||g; s|^\(%[A-Za-z]*[-A-Z]*: \)rtl/|\1cdawg/rtl/|; s|cdawg_top\.g\[[0-9]\]|cdawg_top.g[0]|g" | sort -u > "$T/all"
 while IFS= read -r l; do
   k=$(sed -E 's/:[0-9]+:[0-9]+:/:/' <<< "$l")
   grep -qxF -- "$k" docs/lint_known.txt || echo "$l"

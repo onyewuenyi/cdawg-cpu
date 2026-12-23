@@ -24,7 +24,8 @@ Both work. Everything needed is in the repository except the tools, which each m
 1. `cdawg/linux/build_image.sh` builds `fw_jump.bin` and `Image` into `cdawg/linux/image` (not in git) in a Docker container limited to
    4 CPUs. Needs `addins/coremark`. It downloads about 160 MB of sources and Debian's cross compiler, and took 98 seconds the first time.
 2. `cdawg/run_linux.sh linux/image` boots it, logs in and runs a command: 7.5 minutes on the big core, 5.5 on the small one
-   (`SIM=build-small/Vcdawg_top`), with every instruction checked. Needs `dtc`.
+   (`SIM=build-small/Vcdawg_top`), with every instruction checked. Needs `dtc`. On four small cores it took 25 minutes:
+   `make -C cdawg TIER=small CORES=4 THREADS=4`, then `SIM=build-small-quad-t4/Vcdawg_top`.
 
 `CMD="workload stress" cdawg/run_linux.sh linux/image` boots and runs `linux/stress.c` instead: task switches, page faults, copy on write, signals,
 threads, code written at run time. `CMD="workload coremark"` runs CoreMark; `CMD=workload` both. The command fails if a check does.

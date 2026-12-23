@@ -1,3 +1,3 @@
-%Warning-UNOPTFLAT: cdawg/rtl/ooo/core.sv: Signal unoptimizable: Circular combinational logic: 'cdawg_top.core.ren_go'
-%Warning-UNOPTFLAT: cdawg/rtl/fe/frontend.sv: Signal unoptimizable: Circular combinational logic: 'cdawg_top.core.fe.c1_ofs'
+%Warning-UNOPTFLAT: cdawg/rtl/ooo/core.sv: Signal unoptimizable: Circular combinational logic: 'cdawg_top.g[0].core.ren_go'
+%Warning-UNOPTFLAT: cdawg/rtl/fe/frontend.sv: Signal unoptimizable: Circular combinational logic: 'cdawg_top.g[0].core.fe.c1_ofs'
 %Warning-WIDTHCONCAT: cdawg/rtl/mem/tlb.sv: Replication of more that --replication-limit 8192 is suspect: 8960

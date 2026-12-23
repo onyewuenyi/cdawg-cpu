@@ -44,6 +44,7 @@ module csr import ooo_pkg::*; (
   output logic [1:0]  prv,
   input  logic        mtip, msip, meip, seip,
   input  logic [63:0] mtime,
+  input  logic [HTL-1:0] hartid,
   output logic        irq,
   output logic [3:0]  irq_cause
 );
@@ -183,7 +184,8 @@ module csr import ooo_pkg::*; (
         noh = prv != 2'd3 && !mcounteren[addr[4:0]];
         no = (virt && !hcounteren[addr[4:0]]) || (prv == 2'd0 && !scounteren[addr[4:0]]);
       end
-      [12'hf11:12'hf15]: rv = '0;
+      12'hf14: rv = 64'(hartid);
+      [12'hf11:12'hf13], 12'hf15: rv = '0;
       default: noh = 1;
     endcase
     if (addr[11:10] == 2'b11 && wen) begin noh = 1; always_v = 0; end

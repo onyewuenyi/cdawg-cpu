@@ -24,6 +24,8 @@ module rob import ooo_pkg::*; #(parameter int ND = 1, NF = 1, NB = 1) (
   input  robid_t [NB-1:0]    bn_rob,
   input  logic [1:0]         viol_v,           // load must be executed again
   input  robid_t [1:0]       viol_rob,
+  input  logic [NLQ-1:0]     lost_v,           // so must these, by load queue entry
+  input  robid_t [NLQ-1:0]   lost_rob,
   input  logic [NSTD-1:0]    sd_v,             // store data
   input  robid_t [NSTD-1:0]  sd_rob,
   // the instruction at the head, from the serial unit
@@ -59,6 +61,7 @@ module rob import ooo_pkg::*; #(parameter int ND = 1, NF = 1, NB = 1) (
       end
       for (int p = 0; p < NB; p++) if (bn_v[p]) st[bn_rob[p][ROBL-1:0]].bnc <= 1;
       for (int p = 0; p < 2; p++) if (viol_v[p]) st[viol_rob[p][ROBL-1:0]].replay <= 1;
+      if (|lost_v) for (int i = 0; i < NLQ; i++) if (lost_v[i]) st[lost_rob[i][ROBL-1:0]].replay <= 1;
       for (int p = 0; p < NSTD; p++) if (sd_v[p]) st[sd_rob[p][ROBL-1:0]].done_b <= 1;
       if (hd_v) begin
         st[hi].done_a <= 1; st[hi].exc <= hd_exc; st[hi].cause <= hd_cause; st[hi].tval <= hd_tval;

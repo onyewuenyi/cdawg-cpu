@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module lsu import ooo_pkg::*; (
   input  logic               clk, rst, nopf,
+  input  logic [HTL-1:0]     hartid,
   input  logic               cf,                    // commit flush: drop everything not committed
   input  redir_kill_t        kill,
   input  robid_t             rob_head,
@@ -55,6 +56,8 @@ module lsu import ooo_pkg::*; (
   output logic [NLD:0]       lx_pf,                 // page fault rather than access fault
   output logic [1:0]         viol_v,
   output robid_t [1:0]       viol_rob,
+  output logic [NLQ-1:0]     lost_v,                // these loads read a line that another core has taken since
+  output robid_t [NLQ-1:0]   lost_rob,
   // commit
   input  logic [3:0]         cm_ld, cm_st,
   output lqid_t              lq_head,
@@ -71,8 +74,6 @@ module lsu import ooo_pkg::*; (
   output logic               ns_done, ns_exc,
   output logic [3:0]         ns_cause,
   output xlen_t              ns_rd,
-  input  logic               clean_v,               // FENCE.I: write back all dirty lines
-  output logic               clean_done,
   output logic               sq_idle, io_busy,
   // uncached port
   output logic               io_v, io_we,
@@ -81,17 +82,17 @@ module lsu import ooo_pkg::*; (
   input  logic               io_ack,
   input  xlen_t              io_rd,
   // L2
-  output logic               l2_v, l2_we, l2_fl, l2_inv,
+  output logic               l2_v, l2_we, l2_fl, l2_inv, l2_m,
+  output wbk_t               l2_wk,
   input  logic               l2_fdone,
   input  logic [2:0]         ns_cbo,                // cache-block operation: 0 invalidate, 1 clean, 2 flush, 4 zero
   output logic [57:0]        l2_line,
   output logic [511:0]       l2_wd,
-  output logic [MSL-1:0]     l2_id,
+  output logic [5:0]         l2_id,
   input  logic               l2_rdy,
-  input  logic               f_v,
-  input  logic [MSL-1:0]     f_id,
-  input  logic [511:0]       f_d,
-  output logic               f_rdy,
+  input  logic               lr_v,                  // from L2: a line or a probe
+  input  l1r_t               lr,
+  output logic               lr_rdy,
   output logic               ev_dmiss, ev_pf, ev_fwd,
   // translation
   input  vctx_t              ctx,
@@ -117,7 +118,8 @@ module lsu import ooo_pkg::*; (
   output logic [1:0]         vs_s,
   output logic               dr_v,
   output xlen_t              dr_addr, dr_data,
-  output logic [1:0]         dr_size
+  output logic [1:0]         dr_size,
+  output memw_t              mw                     // every write of this core's cache, as it happens
 );
   localparam logic [63:0] RAMBASE = 64'h8000_0000;
   typedef enum logic [3:0] {L_ISSQ, L_INF, L_RDY, L_SQW, L_ADW, L_MSW, L_HEAD, L_DONE, L_TLBW, L_FULL} lst_t;  // L_FULL: every miss register is taken
@@ -169,7 +171,7 @@ module lsu import ooo_pkg::*; (
   endfunction
 
   // miss registers
-  logic         ms_v [NMSHR], ms_sent [NMSHR];
+  logic         ms_v [NMSHR], ms_sent [NMSHR], ms_m [NMSHR];        // ms_m: to write the line
   logic [57:0]  ms_line [NMSHR];
 
   // ---------------------------------------------------------------- L1 data cache
@@ -178,7 +180,10 @@ module lsu import ooo_pkg::*; (
   logic  [NLK-1:0][57:0] lk_line;
   look_t [NLK-1:0]       lk;
   vreg_t [NLD+1:0]       rd_d;                 // 16 bytes for each of the loads, the page walker and the atomic
-  logic                  fill_go, wq_empty, dc_busy;
+  logic                  fill_go, wq_empty, dc_busy, pr_go, pr_hit, pr_hold;
+  wire                   dc_wr = fill_go || (pr_go && pr_hit);
+  wbk_t                  wq_k;
+  logic  [5:0]           wq_id;
   logic  [57:0]          wq_line, pfl;
   logic  [511:0]         wq_d;
   logic                  pf_v;
@@ -193,10 +198,45 @@ module lsu import ooo_pkg::*; (
   assign pw_l = lk[NLD]; assign ns_l = lk[NLD+1]; assign dr_l = lk[NLD+2]; assign dr_l2 = lk[NLD+3]; assign x_l = lk[NLD+4]; assign x_l2 = lk[NLD+5]; assign pf_l = lk[NLD+6];
   dcache #(.NLK(NLK)) dcache(.clk, .rst, .lk_line, .lk, .rd_a({ns_pa, pw_pa, m_pa}), .rd_way({ns_l.way, pw_l.way, m_ways}), .rd_d,
     .x_a(lq_addr[lh]), .x_line2(x_n2), .x_way(x_l.way), .x_way2(x_l2.way), .x_d, .lt_v,
-    .st_v(dr_hit || ns_we), .st_a(ns_we ? ns_pa : sq_addr[sh]), .st_d(ns_we ? 128'(ns_new) : sq_data[sh]), .st_bm(ns_we ? 16'((17'd1 << (5'd1 << ns_size)) - 17'd1) : sq_bm[sh]),
-    .st_way(ns_we ? ns_l.way : dr_l.way), .st_x(!ns_we && dr_x), .st_line2(dr_n2), .st_way2(dr_l2.way), .st_zero(ns_we && ns_zero),
+    .st_v(dr_hit || ns_we), .st_a(dcw_a), .st_d(dcw_d), .st_bm(dcw_bm),
+    .st_way(ns_we ? ns_l.way : dr_l.way), .st_x(!ns_we && dr_x), .st_line2(dr_n2), .st_way2(dr_l2.way), .st_zero(ns_we && ns_zero), .f_wr(lr.wr), .pr_v(ps_v && !pr_hold), .pr_inv(ps_inv), .pr_line(ps_line), .pr_id(ps_id), .pr_go, .pr_hit, .wq_k, .wq_id,
     .pw_wr, .pw_wd, .cb_v(cb_go && ns_l.hit), .cb_drop(ns_cbo != 3'd1), .f_v, .f_line(ms_line[f_id]), .f_d, .f_rdy, .fill_go,
-    .wq_empty, .wq_line, .wq_d, .wq_pop(l2_v && l2_rdy && l2_we), .busy(dc_busy), .clean_v, .clean_done);
+    .wq_empty, .wq_line, .wq_d, .wq_pop(l2_v && l2_rdy && l2_we), .busy(dc_busy));
+  // ---- probes: another core wants a line, or L2 replaces it.  One waits here while later lines pass it.  It is held back for a short
+  // while, so that whatever asked for the line gets to use it: after the line has come, between LR and SC, and while an access that
+  // crosses into a second line collects both.  Of those two only the lower is held back until both are here: two cores that hold one each
+  // and want the other's would otherwise keep swapping them for ever.  All of this has a limit, so a probe is always answered.
+  function automatic logic keep2(input logic [57:0] l, a, b, input logic got); return got ? l == a || l == b : l == (a < b ? a : b); endfunction
+  wire            f_v = lr_v && !lr.pr;
+  wire [MSL-1:0]  f_id = lr.id[MSL-1:0];
+  wire [511:0]    f_d = lr.d;
+  logic           f_rdy, ps_v, ps_inv;
+  logic [57:0]    ps_line, hl_line [4];
+  logic [5:0]     ps_id;
+  logic [4:0]     hl_t [4];
+  logic [1:0]     hl_w;
+  logic [7:0]     ps_t, rnd;
+  logic [6:0]     resv_t;
+  assign lr_rdy = lr.pr ? !ps_v : f_rdy;
+  always_comb begin
+    pr_hold = ps_t != 0 && ((resv_v && resv_t != 0 && resv[60:3] == ps_line)
+              || (dr_pend && !dr_io && dr_x && keep2(ps_line, sq_addr[sh][63:6], dr_n2, dr_l.wr && dr_l2.wr)) || (iost == IO_X && keep2(ps_line, x_n1, x_n2, x_l.hit && x_l2.hit)));
+    for (int i = 0; i < 4; i++) if (hl_t[i] != 0 && hl_line[i] == ps_line) pr_hold = 1;
+  end
+  always_ff @(posedge clk) begin
+    rnd <= rst ? 8'(hartid) + 8'd1 : {rnd[6:0], rnd[7] ^ rnd[5] ^ rnd[4] ^ rnd[3]};
+    if (ps_t != 0) ps_t <= ps_t - 1;
+    if (resv_t != 0) resv_t <= resv_t - 1;
+    if (ns_hitgo && ns_op == S_LR) resv_t <= 7'd80;
+    for (int i = 0; i < 4; i++) if (hl_t[i] != 0) hl_t[i] <= hl_t[i] - 1;
+    if (pr_go) ps_v <= 0;
+    if (lr_v && lr.pr && !ps_v) begin ps_v <= 1; ps_inv <= lr.inv; ps_id <= lr.id; ps_line <= lr.d[57:0]; ps_t <= {1'b1, rnd[6:0]}; end
+    if (fill_go) begin hl_line[hl_w] <= ms_line[f_id]; hl_t[hl_w] <= 5'd10 + 5'(rnd[2:0]); hl_w <= hl_w + 1; end
+    if (rst) begin ps_v <= 0; hl_w <= 0; resv_t <= 0; for (int i = 0; i < 4; i++) hl_t[i] <= 0; end
+  end
+  wire xlen_t       dcw_a  = ns_we ? ns_pa : sq_addr[sh];
+  wire vreg_t       dcw_d  = ns_we ? 128'(ns_new) : sq_data[sh];
+  wire logic [15:0] dcw_bm = ns_we ? 16'((17'd1 << (5'd1 << ns_size)) - 17'd1) : sq_bm[sh];
   logic [NLD-1:0][2:0] m_ways;
   always_comb for (int p = 0; p < NLD; p++) m_ways[p] = m_l[p].way;
 
@@ -341,7 +381,7 @@ module lsu import ooo_pkg::*; (
     end
   end
   look_t pw_l;
-  assign pw_ack = pw_v && pw_l.hit && !fill_go;
+  assign pw_ack = pw_v && pw_l.hit && (!pw_we || pw_l.wr) && !dc_wr;
   assign pw_d = 64'(rd_d[NLD]);
 
   // ---------------------------------------------------------------- M1: load lookup
@@ -447,9 +487,9 @@ module lsu import ooo_pkg::*; (
   wire [57:0] dr_n2 = sq_line2[sh];
   wire [57:0] x_n1 = lq_addr[lh][63:6], x_n2 = lq_line2[lh];
   wire   dr_x = crosses(sq_addr[sh], sq_size[sh]);
-  wire   x_go = iost == IO_X && x_l.hit && x_l2.hit && !fill_go;
+  wire   x_go = iost == IO_X && x_l.hit && x_l2.hit && !dc_wr;
   vreg_t x_d;                                                       // 16 bytes, words 8 and up from the second line
-  wire   dr_hit = dr_pend && !dr_io && !dr_nul && dr_l.hit && (!dr_x || dr_l2.hit) && !fill_go;
+  wire   dr_hit = dr_pend && !dr_io && !dr_nul && dr_l.wr && (!dr_x || dr_l2.wr) && !dc_wr;
   wire   dr_go  = dr_hit || (dr_pend && dr_nul) || (iost == IO_ST && io_ack);
   assign dr_v = dr_go && !sq_vec[sh]; assign dr_addr = sq_addr[sh]; assign dr_data = sq_data[sh][63:0]; assign dr_size = sq_size[sh][1:0];
   always_comb
@@ -466,13 +506,14 @@ module lsu import ooo_pkg::*; (
   wire         ns_dev = ns_mgmt && is_dev(ns_pa);             // nothing cached: nothing to do
   wire ns_bad  = ns_pf || (ns_unc && ns_mis) || (ns_pa & ((64'd1 << ns_size) - 64'd1)) != 0 || !(is_ram(ns_pa) || ns_dev || (ns_hv && is_dev(ns_pa))) || (t_nc[2*NLD+2] && !ns_unc && !ns_mgmt)
                  || !pmp_ok(ns_pa, ns_ctx.prv, ns_isld ? 2'd0 : 2'd1, pmpcfg, pmpaddr) || (ns_hx && !pmp_ok(ns_pa, ns_ctx.prv, 2'd2, pmpcfg, pmpaddr));
+  wire ns_ok   = ns_op == S_VLD ? ns_l.hit : ns_l.wr;         // LR asks for the right to write, as SC will need it
   wire ns_scok = resv_v && resv == ns_pa[63:3];
   // cache-block management: write the line back from L1, drop it, then do the same in L2 and wait until memory has it
   typedef enum logic [1:0] {CB_L1, CB_SEND, CB_WAIT} cbst_t;
   cbst_t cbst;
   logic  cb_pend, cb_go;
   always_comb begin cb_pend = 0; for (int m = 0; m < NMSHR; m++) if (ms_v[m] && ms_line[m] == ns_pa[63:6]) cb_pend = 1; end
-  assign cb_go = ns_r && !ns_bad && ns_mgmt && !ns_dev && cbst == CB_L1 && sq_idle && !fill_go && !cb_pend && !dc_busy;
+  assign cb_go = ns_r && !ns_bad && ns_mgmt && !ns_dev && cbst == CB_L1 && sq_idle && !fill_go && !pr_go && !cb_pend && !dc_busy;
   assign l2_fl = cbst == CB_SEND && wq_empty;
   assign l2_inv = ns_cbo != 3'd1;
   always_ff @(posedge clk)
@@ -483,7 +524,7 @@ module lsu import ooo_pkg::*; (
       default: if (l2_fdone) cbst <= CB_L1;
     endcase
   assign ns_hitgo = ns_r && !ns_bad && ns_mgmt ? ns_dev || (cbst == CB_WAIT && l2_fdone) : ns_unc ? iost == IO_NS ? io_ack : ns_r && !ns_bad && ns_chk :
-                    ns_r && !ns_bad && sq_idle && !fill_go && (ns_l.hit || (ns_op == S_SC && !ns_scok));
+                    ns_r && !ns_bad && sq_idle && !dc_wr && (ns_ok || (ns_op == S_SC && !ns_scok));
   always_comb begin
     xlen_t a, b;
     ns_old = ext(ns_unc ? io_rd : 64'(rd_d[NLD+1]), ns_size, 2'b0);
@@ -511,6 +552,7 @@ module lsu import ooo_pkg::*; (
     if (rst) resv_v <= 0;
     else if (ns_hitgo && ns_op == S_LR) begin resv_v <= 1; resv <= ns_pa[63:3]; end
     else if (ns_hitgo && ns_op == S_SC) resv_v <= 0;
+    else if (pr_go && ps_inv && resv[60:3] == ps_line) resv_v <= 0;
   end
 
   // ---------------------------------------------------------------- results
@@ -544,6 +586,9 @@ module lsu import ooo_pkg::*; (
   // ---------------------------------------------------------------- ordering violations
   logic        nc_v;                            // an atomic wrote memory in the previous cycle
   xlen_t       nc_a;
+  logic        pi_v;                            // a line was given up in the previous cycle: loads that ran early read it too soon
+  logic [57:0] pi_line;
+  always_ff @(posedge clk) begin pi_v <= pr_go && ps_inv && !rst; pi_line <= ps_line; end
   logic [2:0]  nc_s;
   wire         ns_zero = ns_op == S_CBO;
   wire         pw_wr = pw_we && pw_ack;         // the walker sets accessed/dirty bits: the model's memory follows
@@ -553,7 +598,12 @@ module lsu import ooo_pkg::*; (
   end
   always_ff @(posedge clk) begin nc_v <= ns_we && !rst; nc_a <= ns_zero ? {ns_pa[63:6], 6'b0} : ns_pa; nc_s <= ns_zero ? 3'd6 : 3'(ns_size); end
   always_comb begin
-    viol_v = '0; viol_rob = '0;
+    // all of them, not only the oldest: that one may commit in this very cycle.  At the head a load is in order: its value counts
+    for (int i = 0; i < NLQ; i++) begin
+      lost_rob[i] = lq_rob[i];
+      lost_v[i] = pi_v && lq_v[i] && lq_st[i] == L_DONE && lq_rob[i] != rob_head && (lq_addr[i][63:6] == pi_line || (crosses(lq_addr[i], lq_size[i]) && lq_line2[i] == pi_line));
+    end
+    viol_v = '0; viol_rob = '0; mw = '{(dr_hit || ns_we), ns_we, ns_we && ns_zero, !ns_we && dr_x, dcw_a, dr_n2, dcw_d, dcw_bm, pw_wr, pw_pa, pw_wd};
     for (int k = NLQ-1; k >= 0; k--) begin
       logic [LQL-1:0] i;
       sqid_t sd;
@@ -581,7 +631,7 @@ module lsu import ooo_pkg::*; (
   always_comb begin
     sendv = 0; sendi = '0;
     for (int m = NMSHR-1; m >= 0; m--) if (ms_v[m] && !ms_sent[m]) begin sendv = 1; sendi = MSL'(m); end
-    l2_we = !wq_empty; l2_v = l2_we || l2_fl || sendv; l2_id = sendi;
+    l2_we = !wq_empty; l2_v = l2_we || l2_fl || sendv; l2_id = l2_we ? wq_id : 6'(sendi); l2_wk = wq_k; l2_m = !l2_we && !l2_fl && ms_m[sendi];
     l2_line = l2_we ? wq_line : l2_fl ? ns_pa[63:6] : ms_line[sendi]; l2_wd = wq_d;
   end
 
@@ -590,7 +640,7 @@ module lsu import ooo_pkg::*; (
     if (rst) begin
       for (int i = 0; i < NLQ; i++) lq_v[i] <= 0;
       for (int i = 0; i < NSQ; i++) begin sq_av[i] <= 0; sq_dv[i] <= 0; sq_tw[i] <= 0; end
-      for (int i = 0; i < NMSHR; i++) begin ms_v[i] <= 0; ms_sent[i] <= 0; end
+      for (int i = 0; i < NMSHR; i++) begin ms_v[i] <= 0; ms_sent[i] <= 0; ms_m[i] <= 0; end
       lq_head <= 0; sq_head <= 0; sq_cp <= 0;
     end else begin
       // sleeping loads wake
@@ -669,24 +719,24 @@ module lsu import ooo_pkg::*; (
         logic [5:0]   nfree;
         for (int m = 0; m < NMSHR; m++) begin mv[m] = ms_v[m]; ml[m] = ms_line[m]; end
         for (int r = 0; r < NLD + 5; r++) begin
-          logic want, got; logic [57:0] ln; logic [MSL-1:0] id; look_t pl;
+          logic want, got, wm; logic [57:0] ln; logic [MSL-1:0] id; look_t pl;
           pl = pf_l;
-          want = 0; ln = '0; got = 0; id = '0;
+          want = 0; ln = '0; got = 0; id = '0; wm = r == NLD || (r == NLD + 1 && ns_op != S_VLD) || (r == NLD + 3 && pw_we);
           if (r < NLD) begin want = m1[r].v && m_miss[r] && !dead(m1[r].rob); ln = m_pa[r][63:6]; end
-          else if (r == NLD)     begin want = dr_pend && !dr_io && (!dr_l.hit || (dr_x && !dr_l2.hit)); ln = dr_l.hit ? dr_n2 : sq_addr[sh][63:6]; end
-          else if (r == NLD + 1) begin want = ns_r && !ns_bad && !ns_mgmt && !ns_unc && sq_idle && !ns_l.hit && !(ns_op == S_SC && !ns_scok); ln = ns_pa[63:6]; end
+          else if (r == NLD)     begin want = dr_pend && !dr_io && (!dr_l.wr || (dr_x && !dr_l2.wr)); ln = dr_l.wr ? dr_n2 : sq_addr[sh][63:6]; end
+          else if (r == NLD + 1) begin want = ns_r && !ns_bad && !ns_mgmt && !ns_unc && sq_idle && !ns_ok && !(ns_op == S_SC && !ns_scok); ln = ns_pa[63:6]; end
           else if (r == NLD + 2) begin want = iost == IO_X && !(x_l.hit && x_l2.hit); ln = x_l.hit ? x_n2 : x_n1; end
-          else if (r == NLD + 3) begin want = pw_v && !pw_l.hit; ln = pw_pa[63:6]; end
+          else if (r == NLD + 3) begin want = pw_v && !(pw_we ? pw_l.wr : pw_l.hit); ln = pw_pa[63:6]; end
           else begin
             nfree = 0;
             for (int m = 0; m < NMSHR; m++) nfree += 6'(!mv[m]);
             want = pf_v && nfree > 4 && !pl.hit && !(ns_v && ns_op == S_CBO); ln = pfl;
           end
           if (want) begin
-            for (int m = 0; m < NMSHR; m++) if (mv[m] && ml[m] == ln) begin got = 1; id = MSL'(m); end
+            for (int m = 0; m < NMSHR; m++) if (mv[m] && ml[m] == ln) begin got = 1; id = MSL'(m); if (wm) ms_m[m] <= 1; end
             if (!got) for (int m = 0; m < NMSHR; m++) if (!got && !mv[m]) begin
               got = 1; id = MSL'(m); mv[m] = 1; ml[m] = ln;
-              ms_v[m] <= 1; ms_line[m] <= ln; ms_sent[m] <= 0;
+              ms_v[m] <= 1; ms_line[m] <= ln; ms_sent[m] <= 0; ms_m[m] <= wm;
               if (r <= NLD) ev_dmiss <= 1; else if (r == NLD + 4) ev_pf <= 1;
             end
             if (r < NLD) begin
