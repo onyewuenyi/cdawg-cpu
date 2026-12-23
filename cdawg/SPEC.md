@@ -249,7 +249,8 @@ and a core that never got its turn at a contended line.
       checked (25 minutes to simulate with four threads). The kernel is
       now built for several cores, which makes it longer to boot on one: big 28,704,616 cycles, small 32,456,740. With the earlier kernel the
       big core takes 24,701,371, 3.8% more than before the L2 was shared; with the new kernel the earlier RTL takes 30,602,970.
-      The stress test has not finished on four cores yet.
+      All 10 stress tests pass on the four small cores: 62,193,966 cycles and 354,581,089 instructions with the boot, 33 minutes to
+      simulate. Not tried: CoreMark under Linux on four cores, and Linux on four big ones.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 

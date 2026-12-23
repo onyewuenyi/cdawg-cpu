@@ -100,8 +100,8 @@ standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. Th
 - Vector elements that a program marks as agnostic are filled with ones, as the standard allows. Sail keeps their old value; the
   simulator's `+vund` option does the same, for comparisons.
 - Linux boots to a shell and runs a command (`run_linux.sh linux/image`), and passes a stress test and CoreMark there. The
-  longest run was about 140 million cycles, under five seconds at 30 MHz. It also boots on four small cores. The stress test has not
-  finished there yet.
+  longest run was about 140 million cycles, under five seconds at 30 MHz. It also boots on four small cores and passes the
+  stress test there.
 - Four cores: all of the same size, and no ECC. The instruction caches are not kept coherent, as the standard allows: code written by
   another core is seen after FENCE.I.
 - Pages that Svpbmt marks as uncached are read and written one access at a time, from the head of the reorder buffer. Atomics,
