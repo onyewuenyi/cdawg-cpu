@@ -15,7 +15,7 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
 | `make -C cdawg regress` | everything, both cores | about 15 minutes, 5 when repeated with an unchanged simulator; run it in the background |
 
-Linux: `cdawg/linux/build_image.sh` (Docker, 2 minutes, once), then `cdawg/run_linux.sh linux/image` (5 to 8 minutes; `test`: the boot path only, seconds). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
+Linux: `cdawg/linux/build_image.sh` (Docker, 2 minutes, once), then `cdawg/run_linux.sh linux/image` (5 to 8 minutes; `CMD=workload` in front: a stress test and CoreMark too; `test`: the boot path only, seconds). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
 An architecture test that this same simulator has already passed is skipped and counted as "skipped: passed earlier"; any change to the
 simulator or the test runs it again. `RERUN=1` in front of any of these commands runs everything.
 Variants: `GATING=1` (clock gating on; default off), `ASIC=1` (latch-based gates), `CHECK=1` (assertions, random data in idle gated registers).

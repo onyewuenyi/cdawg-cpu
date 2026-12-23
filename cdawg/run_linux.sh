@@ -3,7 +3,8 @@
 #   run_linux.sh test            the boot path only, with a small firmware in place of Linux: a few seconds, needs no image
 #   run_linux.sh folder [text]   boot fw_jump.bin and Image from the folder until the console prints the text (default: log in as root,
 #                                run a command).  build_image.sh makes them in linux/image.  Takes 5 to 8 minutes
-# usage: [SIM=sim] [OPTS="+max=N +nocheck +trace=N +from=cycle"] run_linux.sh test|folder [text]
+#   CMD=workload run_linux.sh folder   run this command instead (workload: linux/stress.c and CoreMark); fails if the command does
+# usage: [SIM=sim] [CMD=command] [OPTS="+max=N +nocheck +trace=N +from=cycle"] run_linux.sh test|folder [text]
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
 [ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
@@ -20,4 +21,5 @@ fi
 [ "$(wc -c < "$1/Image")" -lt $((0x2000000)) ] || { echo "Image is over 32 MiB: OpenSBI puts the device tree at 0x82200000, inside it"; exit 1; }
 A=("$SIM" $OPTS +load="$1/fw_jump.bin"@0x80000000 +load="$1/Image"@0x80200000 +load="$T/cdawg.dtb"@$DT +boot=0x80000000 +dtb=$DT)
 if [ -n "$2" ]; then exec "${A[@]}" "+until=$2"; fi
-exec "${A[@]}" "+input=login:|root\n" "+input=# |uname -a; cat /proc/cpuinfo; echo boot \$((40 + 2)) done\n" "+until=boot 42 done"
+"${A[@]}" "+input=login:|root\n" "+input=# |${CMD:-uname -a; cat /proc/cpuinfo}; echo status \$? boot \$((40 + 2)) done\n" "+until=boot 42 done" | tee "$T/log"
+[ "${PIPESTATUS[0]}" = 0 ] && grep -q '^status 0 boot 42 done' "$T/log"

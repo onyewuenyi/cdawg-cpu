@@ -9,12 +9,13 @@ set -eo pipefail
 CPUS=${CPUS:-4}
 if [ "$1" != --inside ]; then
   cd "$(dirname "$0")"; OUT=${1:-image}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+  [ -f ../../addins/coremark/coremark.h ] || { echo "run: git submodule update --init addins/coremark"; exit 1; }
   docker build -q -t cdawg-linux-tools - <<'D'
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev gcc-riscv64-linux-gnu libc6-dev-riscv64-cross make \
   flex bison bc curl ca-certificates xz-utils bzip2 python3 perl kmod && rm -rf /var/lib/apt/lists/*
 D
-  exec docker run --rm --name cdawg-linux-build --cpus "$CPUS" --memory 4g -e CPUS="$CPUS" -v cdawg-linux:/work -v "$PWD":/src:ro -v "$OUT":/out \
+  exec docker run --rm --name cdawg-linux-build --cpus "$CPUS" --memory 4g -e CPUS="$CPUS" -v cdawg-linux:/work -v "$PWD":/src:ro -v "$PWD/../../addins/coremark":/coremark:ro -v "$OUT":/out \
     cdawg-linux-tools bash /src/build_image.sh --inside
 fi
 
@@ -42,6 +43,20 @@ echo "== BusyBox"
   { yes '' || true; } | make oldconfig >> ../busybox.log 2>&1
   make -j"$CPUS" busybox >> ../busybox.log 2>&1 ) || { tail -30 busybox.log; exit 1; }
 
+echo "== programs"
+CF="-O2 -static -march=rv64gcv_zba_zbb_zbs -mabi=lp64d"
+${CROSS_COMPILE}gcc $CF -Wall -o stress /src/stress.c -lpthread
+${CROSS_COMPILE}gcc $CF -I/coremark -I/coremark/posix -DPERFORMANCE_RUN=1 "-DFLAGS_STR=\"$CF\"" -o coremark /coremark/core_*.c /coremark/posix/core_portme.c
+cat > workload <<'W'
+#!/bin/sh
+# workload [stress|coremark]: one of them, or both.  CoreMark does 30 iterations: too short a run for an official score,
+# and it says so ("Errors detected"), so only its own checks of the results count
+[ "$1" = coremark ] || stress || exit 1
+[ "$1" = stress ] && exit 0
+coremark 0 0 0x66 30 7 1 2000 > /tmp/cm; s=$?; cat /tmp/cm
+[ $s = 0 ] && grep -q 'crcfinal' /tmp/cm && ! grep -q 'should be' /tmp/cm
+W
+
 echo "== root file system"
 printf 'root::0:0:root:/root:/bin/sh\n' > passwd
 printf 'root:x:0:\n' > group
@@ -49,8 +64,9 @@ printf '::sysinit:/bin/mount -t devtmpfs dev /dev\n::sysinit:/bin/mount -t proc 
 { for d in /dev /proc /sys /bin /sbin /etc /root /tmp; do echo "dir $d 0755 0 0"; done
   echo "nod /dev/console 0600 0 0 c 5 1"
   echo "file /bin/busybox /work/busybox-$BUSYBOX/busybox 0755 0 0"
+  for p in stress coremark workload; do echo "file /bin/$p /work/$p 0755 0 0"; done
   for f in passwd group inittab; do echo "file /etc/$f /work/$f 0644 0 0"; done
-  for c in sh mount hostname login uname cat echo ls ps dmesg free md5sum; do echo "slink /bin/$c /bin/busybox 0777 0 0"; done
+  for c in sh mount hostname login uname cat echo ls ps dmesg free md5sum grep; do echo "slink /bin/$c /bin/busybox 0777 0 0"; done
   for c in init getty poweroff; do echo "slink /sbin/$c /bin/busybox 0777 0 0"; done
   echo "slink /init /bin/busybox 0777 0 0"; } > rootfs.list
 

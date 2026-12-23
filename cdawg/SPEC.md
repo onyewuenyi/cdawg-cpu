@@ -212,6 +212,11 @@ Area, energy and clock speed have not been measured for either.
       cores, every instruction checked against the model: big 23,793,233 cycles (7.5 minutes to simulate), small 26,533,814 (5.5).
       Built by `linux/build_image.sh`, run by `run_linux.sh linux/image`. No change to the core was needed. Not covered: more than
       one core, storage or network devices, long workloads, and Wally's own Buildroot image.
+- [x] Programs under Linux, on both cores: `linux/stress.c` (10 self-checking tests: task switches with integer, floating-point and
+      vector state, copy on write, protection faults, 2 MiB pages, pipes, code written at run time, signals, threads, files, running
+      programs) and CoreMark, whose results are correct (30 iterations: big 106 ms, small 135 ms at 30 MHz; too short for a
+      score, and not the bare-metal build). The model takes the privilege mode, page table base and trap targets from the core, so
+      wrong traps are caught by the stress test's own checks, not by the model.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 

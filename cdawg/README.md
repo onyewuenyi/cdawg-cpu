@@ -96,7 +96,8 @@ standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. Th
 - A vector access that faults, or that touches a device, is run again one element at a time, so its trap is exact.
 - Vector elements that a program marks as agnostic are filled with ones, as the standard allows. Sail keeps their old value; the
   simulator's `+vund` option does the same, for comparisons.
-- Linux boots to a shell and runs a command (`run_linux.sh linux/image`), but no long workload has been run under it.
+- Linux boots to a shell and runs a command (`run_linux.sh linux/image`), and passes a stress test and CoreMark there. The
+  longest run was about 140 million cycles, under five seconds at 30 MHz.
 - Pages that Svpbmt marks as uncached are read and written one access at a time, from the head of the reorder buffer. Atomics,
   cbo.zero and misaligned accesses to them fault. Prefetch instructions and the Zawrs waits do nothing.
 - Hypervisor: no guest external interrupts (GEILEN is 0). HLV, HLVX and HSV run one at a time at the head of the reorder buffer.
