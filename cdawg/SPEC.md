@@ -27,7 +27,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 64-entry load queue, 48-entry store queue | 128 and 64, already larger; kept | done |
 | Store-set prediction, zero-cycle forwarding | PC-indexed store distance with confidence, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
-| L2 up to 8 MB, ECC, shared by 4 coherent cores | 4 MB shared by 4 coherent cores (`CORES=4`), 512 KB with one core; no ECC | part |
+| L2 up to 8 MB, ECC, shared by 4 coherent cores | 4 MB shared by 4 coherent cores (`CORES=4`, or big and small together with `TIER=mixed`), 512 KB with one core; no ECC | part |
 | 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; 4 data page walks and 1 instruction walk at once; Sv39/48/57, Svnapot, Svinval | done |
 | Stride and stream prefetch | both | done |
 | Data-dependent prefetcher | - | todo |
@@ -183,7 +183,7 @@ resources and heterogeneous cores. Ranked by what was measured here:
 | Adaptive queue and miss limits | a larger window gained under 1% almost everywhere | wait; would save energy more than time |
 | Gather and scatter at speed | not measured | add a kernel first |
 | Energy per instruction | not measured | the counters below, still to build |
-| Core tiers, workload classification, CXL | needs more than one core | possible now that four cores are coherent; big and small together first |
+| Core tiers, workload classification, CXL | needs more than one core | big and small cores run together (`TIER=mixed`); the classification and CXL are not started |
 | SMT | not measured | core tiers preferred |
 
 The agenda expects decode to be limited by memory bandwidth. On this core it is not, yet: with the first items done, fp32 decode
@@ -235,6 +235,27 @@ shared model of memory. A load may return a value that was replaced in the last 
 a stale load that committed in the very cycle it was found out, two cores swapping the halves of a line-crossing access for ever,
 and a core that never got its turn at a contended line.
 
+### Big and small together
+
+`make TIER=mixed` builds two big cores (harts 0 and 1) and two small ones (2 and 3) with the same L2. Sizes live in a package, which has one value
+per build, so the small cores are copies of the RTL with other names, made at build time by `make_small_copy.py`. There is one source,
+and builds with one size are unchanged: their cycle counts are the same.
+
+Cycles on four cores (`run_scale.sh`, memory latency 100):
+
+| Work | Four small | Two and two | Four big |
+|---|---|---|---|
+| Matrix multiply, a quarter for each core | 67,954 | 67,378 | 47,607 |
+| Matrix multiply, each free core takes the next row | 70,314 | 57,154 | 45,915 |
+| Triad over 6 MiB | 317,159 | 311,769 | 319,462 |
+| Private sums, one atomic each | 31,248 | 31,448 | 27,270 |
+| Atomics on one counter | 45,242 | 44,781 | 43,982 |
+| A lock and its data | 61,422 | 61,262 | 60,092 |
+
+Work cut into equal parts takes as long as on four small cores, because the big ones wait. Work that is handed out as cores become free
+takes 57,154 cycles; 55,553 would be the mean speed of the two clusters. Memory-bound work does not care. Whether the mix saves area or
+energy is not known: neither has been measured.
+
 ## Still to verify
 
 - [x] Boot Linux on the CDAWG core. Linux 6.18.70 with OpenSBI 1.8.1 and a BusyBox shell boots, logs in and runs a command on both
@@ -250,7 +271,13 @@ and a core that never got its turn at a contended line.
       now built for several cores, which makes it longer to boot on one: big 28,704,616 cycles, small 32,456,740. With the earlier kernel the
       big core takes 24,701,371, 3.8% more than before the L2 was shared; with the new kernel the earlier RTL takes 30,602,970.
       All 10 stress tests pass on the four small cores: 62,193,966 cycles and 354,581,089 instructions with the boot, 33 minutes to
-      simulate. Not tried: CoreMark under Linux on four cores, and Linux on four big ones.
+      simulate. Not tried: Linux on four big ones.
+- [x] Linux on two big and two small cores: all 10 stress tests and CoreMark pass, 77,710,934 cycles and 459,760,029 instructions
+      with the boot, about an hour to simulate. The device tree gives the small cores 804/1024 of a big one's speed, from CoreMark
+      under Linux on each, and Linux reports those values. With two CoreMark tasks
+      started together, one began on a small core and was moved to a big one, and the other ran on a big one (one run, 115 and 101 ms).
+      The first run stopped on an SC that the checking model called wrong. The model was: it dropped the reservation on every trap, which
+      MRET is not required to do, and OpenSBI's handler had interrupted the pair. `bench/mp.c` now tests that case by itself.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 
@@ -278,6 +305,6 @@ Groups, sizes and measurements are in [docs/pilot_report.md](docs/pilot_report.m
    fusion, two taken branches per cycle and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
-5. (Done: an L2 shared by 4 coherent cores.) Next: big and small cores in one cluster, a cache between L1D and L2, ECC, and Linux on four big cores.
+5. (Done: an L2 shared by 4 coherent cores, big and small ones together.) Next: a cache between L1D and L2, ECC, and Linux on four big cores.
 6. Stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
 7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point.
