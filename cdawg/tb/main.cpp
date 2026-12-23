@@ -201,8 +201,8 @@ int main(int argc, char** argv) {
             snprintf(buf, sizeof buf, "mismatch at cycle %llu inst %llu hart %d\n   core  pc=%016llx %08x x%d=%016llx (%d)\n   model pc=%016llx %08x x%d=%016llx", cyc, H[h].inst, h, pc, in, rdn, wd, rdv, ep, o.instr, o.rd, o.val);
             why = buf; res = 2; }
           else if (!iss.bad.empty()) { snprintf(buf, sizeof buf, "hart %d, cycle %llu, pc %llx: %s", h, cyc, pc, iss.bad.c_str()); why = buf; res = 2; } } }
-      if (el(t.tr_trap, h, 1)) { H[h].last = cyc; H[h].resync = true; iss.resv = false;
-        if (trace > 0 && cyc >= from) fprintf(stderr, "%8llu trap int=%d cause=%d tval=%llx\n", cyc, (int)el(t.tr_int, h, 1), (int)el(t.tr_cause, h, 5), el(t.tr_tval, h, 64)); } }
+      if (el(t.tr_trap, h, 1)) { H[h].last = cyc; H[h].resync = true;       // a reservation outlives the trap, as MRET and SRET allow; only a handler's own SC ends it
+        if (trace > 0 && cyc >= from) fprintf(stderr, "hart %d %8llu trap int=%d cause=%d tval=%llx\n", h, cyc, (int)el(t.tr_int, h, 1), (int)el(t.tr_cause, h, 5), el(t.tr_tval, h, 64)); } }
       if (uart.out.size() != seen) {          // the console printed something: is it what we wait for?
         seen = uart.out.size(); size_t k;
         if (!typed.empty() && (k = uart.out.find(typed.front().first)) != string::npos) { for (char c : typed.front().second) uart.rx.push_back(c); uart.out.clear(); seen = 0; typed.pop_front(); }

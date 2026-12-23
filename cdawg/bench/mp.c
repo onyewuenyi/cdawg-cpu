@@ -1,5 +1,5 @@
 // mp.c - several cores at once: memory ordering patterns, atomics and locks, shared lines, accesses that cross lines, cache-block
-// operations, lines replaced in L2, code written by another core.  Self-checking; tohost = 1 or the number of the failed test * 2 + 1.
+// operations, lines replaced in L2, code written by another core, interrupts between LR and SC.  Self-checking; tohost = 1 or the number of the failed test * 2 + 1.
 // The checking models judge every load and store besides.  Prints how often an outcome appeared that only weak ordering allows.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 typedef unsigned long u64; typedef unsigned int u32; typedef unsigned char u8;
@@ -15,7 +15,9 @@ typedef unsigned long u64; typedef unsigned int u32; typedef unsigned char u8;
 #define RD(x) (*(volatile __typeof__(x)*)&(x))
 #define SEL(a, b) (*(volatile u64*)(k ? &a.v : &b.v))
 asm(".section .text.init, \"ax\"; .globl _start; _start: li t0, 0x6600; csrs mstatus, t0; csrwi menvcfg, 0; li t0, 0xf0; csrs menvcfg, t0; csrr a0, mhartid; la sp, stacks; addi t1, a0, 1; slli t1, t1, 14;"
-    "add sp, sp, t1; la t0, trap; csrw mtvec, t0; j main; .align 2; trap: li a0, 99; j fail; .text");
+    "add sp, sp, t1; la t0, trap; csrw mtvec, t0; j main; .align 2;"
+    "trap: addi sp, sp, -16; sd t0, 0(sp); sd t1, 8(sp); csrr t0, mcause; bgez t0, 1f; csrr t0, mhartid; slli t0, t0, 2; li t1, 0x2000000; add t0, t0, t1;"
+    "sw x0, 0(t0); lw t1, 0(t0); ld t0, 0(sp); ld t1, 8(sp); addi sp, sp, 16; mret; 1: li a0, 99; j fail; .text");
 volatile u64 tohost __attribute__((section(".tohost"), aligned(64)));
 u8 stacks[NH << 14] __attribute__((aligned(16)));
 static void out(char c) { *(volatile u8*)0x10000000 = c; }
@@ -106,10 +108,20 @@ static void code(int h) {
     barrier(); asm volatile("fence.i"); CHECK(18, ((int (*)(void))f)() == i);
   }
 }
+// interrupts from other cores between LR and SC.  The handler does no SC of its own, so the reservation may live on, as MRET allows, but
+// only while no other core has written the counter
+static void traps(int h, u64* s) {
+  static struct { u64 v; } LINE c; asm volatile("csrsi mie, 8; csrsi mstatus, 8");
+  for (int i = 0; i < 4 * N; i++) {
+    ((volatile u32*)0x2000000)[(h + 1 + rnd(s) % (NH - 1)) % NH] = 1; wait_(rnd(s) & 31);
+    u64 a, b; do asm volatile("lr.d %0, (%2); addi %0, %0, 1; nop; nop; nop; nop; nop; nop; sc.d %1, %0, (%2)" : "=&r"(a), "=&r"(b) : "r"(&c.v) : "memory"); while (b);
+  }
+  barrier(); asm volatile("csrci mstatus, 8"); CHECK(19, c.v == 4 * N * NH);
+}
 void main(u64 h) {
   u64 s = 0x1234567 * (h + 1) + 99 * SEED;
   if (h >= NH) for (;;);
-  barrier(); counters(h); barrier(); patterns(h, &s); barrier(); sharing(h, &s); barrier(); blocks(h, &s); barrier(); evict(h, &s); barrier(); code(h); barrier();
+  barrier(); counters(h); barrier(); patterns(h, &s); barrier(); sharing(h, &s); barrier(); blocks(h, &s); barrier(); evict(h, &s); barrier(); code(h); barrier(); traps(h, &s); barrier();
   if (!h) { puts_("weak outcomes: store buffering "); num(weak[0]); puts_(", unfenced readers "); num(weak[1]); puts_("\n"); tohost = 1; }
   for (;;);
 }
