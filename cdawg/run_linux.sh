@@ -4,13 +4,14 @@
 #   run_linux.sh folder [text]   boot fw_jump.bin and Image from the folder until the console prints the text (default: log in as root,
 #                                run a command).  build_image.sh makes them in linux/image.  Takes 5 to 8 minutes
 #   CMD=workload run_linux.sh folder   run this command instead (workload: linux/stress.c and CoreMark); fails if the command does
-#   with four cores: SIM=build-small-quad/Vcdawg_top (the folder name says how many)
+#   with four cores: SIM=build-small-quad/Vcdawg_top (the folder name says how many, and
+#   -mixed that two are big and two small)
 # usage: [SIM=sim] [CMD=command] [OPTS="+max=N +nocheck +trace=N +from=cycle"] run_linux.sh test|folder [text]
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
 [ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 SIM=${SIM:-build/Vcdawg_top}; T=$(mktemp -d); DT=0x87e00000
-case $SIM in *-quad*) NC=4;; *) NC=1;; esac
+case $SIM in *-mixed*) NC='4 -DMIXED';; *-quad*) NC=4;; *) NC=1;; esac
 riscv64-unknown-elf-gcc -E -P -x assembler-with-cpp -DNC=$NC linux/cdawg.dts | dtc -q -I dts -O dtb -o "$T/cdawg.dtb" - || exit 1
 if [ "$1" = test ]; then
   riscv64-unknown-elf-gcc -O2 -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -nostdlib -ffreestanding -Wl,-N,--no-warn-rwx-segments \

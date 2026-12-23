@@ -30,7 +30,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, hardware page walker with 4 data walks and 1 instruction walk under way at once. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
 | L1D | 32 KiB 8-way, 32 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
-| Four cores (`CORES=4`) | of either size, sharing a 4 MiB L2 with a directory that keeps their L1 data caches coherent; 8 streams for each core |
+| Four cores (`CORES=4`) | of either size, or two of each (`TIER=mixed`), sharing a 4 MiB L2 with a directory that keeps their L1 data caches coherent; 8 streams for each core |
 
 ## Use
 
@@ -42,6 +42,7 @@ Which file holds what: [docs/fub_map.md](docs/fub_map.md).
     make                         # build the simulator (Verilator)
     make TIER=small              # the 3-wide version, in build-small; run scripts take SIM=build-small/Vcdawg_top
     make CORES=4 TIER=small      # four coherent small cores, in build-small-quad; THREADS=4 as well for long runs
+    make TIER=mixed              # two big and two small ones, in build-mixed-quad
     make mp                      # their test; ./run_scale.sh measures how much faster four are
     make CHECK=1 B=build/check   # also checks, whenever the core is empty, that no register is lost or freed twice
     make lint | smoke | cycles | regress   # checks, quickest first; what each does and how long it takes: CLAUDE.md
@@ -102,7 +103,7 @@ standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. Th
 - Linux boots to a shell and runs a command (`run_linux.sh linux/image`), and passes a stress test and CoreMark there. The
   longest run was about 140 million cycles, under five seconds at 30 MHz. It also boots on four small cores and passes the
   stress test there.
-- Four cores: all of the same size, and no ECC. The instruction caches are not kept coherent, as the standard allows: code written by
+- Four cores: no ECC. The instruction caches are not kept coherent, as the standard allows: code written by
   another core is seen after FENCE.I.
 - Pages that Svpbmt marks as uncached are read and written one access at a time, from the head of the reorder buffer. Atomics,
   cbo.zero and misaligned accesses to them fault. Prefetch instructions and the Zawrs waits do nothing.

@@ -1,5 +1,6 @@
 #!/bin/bash
 # Four cores: bench/mp.c with several seeds and memory latencies.  Every load and store is judged by the checking models too.
+# SIM: four small cores unless it names others, such as build-mixed-quad/Vcdawg_top
 # usage: [SIM=sim] [N=rounds] run_mp.sh [first seed] [count]
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1

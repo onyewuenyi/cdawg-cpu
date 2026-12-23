@@ -11,6 +11,11 @@ package ooo_pkg;
   localparam int L2S    = 10;          // 512 KiB
   localparam int L2LAT  = 10;
 `endif
+`ifdef CDAWG_MIXED
+  localparam int NBIG   = 2;           // the first cores are of this size, the others small copies (make_small_copy.py)
+`else
+  localparam int NBIG   = NC;          // all cores have the same size
+`endif
   localparam int HTL    = NC > 1 ? $clog2(NC) : 1;
   // ---- machine width and window ----
   localparam int FH     = 16;          // halfwords in a fetch block (32 bytes)

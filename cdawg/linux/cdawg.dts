@@ -1,5 +1,6 @@
 // cdawg.dts - what Linux is told about the simulated CDAWG system.  Memory and devices are those of tb/main.cpp
-// Goes through the C preprocessor first: NC is the number of cores, 1 or 4
+// Goes through the C preprocessor first: NC is the number of cores, 1 or 4.  MIXED: the last two are small ones, and Linux is told how
+// much slower (CoreMark under Linux: 106 ms on the big core, 135 ms on the small one), so that it puts heavy tasks on the big ones
 // Svadu is left out on purpose: the core then faults on a clear accessed or dirty bit, and the checking model, which does not write
 // page tables, stays in step
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
@@ -18,7 +19,16 @@
     #address-cells = <1>;
     #size-cells = <0>;
     timebase-frequency = <30000000>;        // the timer advances once per cycle: a 30 MHz core
-    cpu@0 {
+#ifdef MIXED
+    cpu-map {
+      cluster0 { core0 { cpu = <&cpu0>; }; core1 { cpu = <&cpu1>; }; };
+      cluster1 { core0 { cpu = <&cpu2>; }; core1 { cpu = <&cpu3>; }; };
+    };
+#endif
+    cpu0: cpu@0 {
+#ifdef MIXED
+      capacity-dmips-mhz = <1024>;
+#endif
       device_type = "cpu";
       reg = <0>;
       status = "okay";
@@ -37,7 +47,10 @@
       };
     };
 #if NC > 1
-    cpu@1 {
+    cpu1: cpu@1 {
+#ifdef MIXED
+      capacity-dmips-mhz = <1024>;
+#endif
       device_type = "cpu";
       reg = <1>;
       status = "okay";
@@ -55,7 +68,10 @@
         compatible = "riscv,cpu-intc";
       };
     };
-    cpu@2 {
+    cpu2: cpu@2 {
+#ifdef MIXED
+      capacity-dmips-mhz = <804>;
+#endif
       device_type = "cpu";
       reg = <2>;
       status = "okay";
@@ -73,7 +89,10 @@
         compatible = "riscv,cpu-intc";
       };
     };
-    cpu@3 {
+    cpu3: cpu@3 {
+#ifdef MIXED
+      capacity-dmips-mhz = <804>;
+#endif
       device_type = "cpu";
       reg = <3>;
       status = "okay";

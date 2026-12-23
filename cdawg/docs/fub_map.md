@@ -31,7 +31,7 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | `common` | `ooo_pkg`, `vpipe_pkg` | sizes, shared types, gating switches |
 | | `gated_regs`, `clock_gate`, `operand_isolate` | registers clocked only when needed; the clock gate for ASIC builds; idle logic inputs held at zero |
 
-`cdawg_top.sv` joins one core or four and the L2; the harness in `tb` models memory and devices. `fe/vfields.svh` is included by `vdec`, `vpipe`
+`cdawg_top.sv` joins one core or four and the L2 (in a mixed build, harts 2 and 3 are `core_s`, a renamed copy with the small core's sizes); the harness in `tb` models memory and devices. `fe/vfields.svh` is included by `vdec`, `vpipe`
 and `vec`.
 
 ## Kept together on purpose

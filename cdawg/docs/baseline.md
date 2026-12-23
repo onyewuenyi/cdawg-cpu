@@ -6,7 +6,7 @@ unless it is marked otherwise.
 | Check | Result | Compared by |
 |---|---|---|
 | Architecture tests, big core | 4,591 of 4,591 pass in 90 suites ([list](baseline_suites.txt)) | `make -C cdawg regress` |
-| Lint, both cores, one and four of them | 3 known messages ([list](lint_known.txt)) | `make -C cdawg lint` |
+| Lint, both cores, one and four of them, and two of each | 3 known messages ([list](lint_known.txt)) | `make -C cdawg lint` |
 | Cycles and instructions | below ([list](baseline_cycles.txt)) | `make -C cdawg cycles` |
 | Area, timing, power | unavailable: no synthesis library or power tool is installed ([EDA.md](../EDA.md)) | - |
 
