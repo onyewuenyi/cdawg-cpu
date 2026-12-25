@@ -1,7 +1,7 @@
 # Build the CDAWG core simulator:  source ../cdawg-env.sh && make
 # TIER=small builds the 3-wide version into build-small
 # GATING=1 switches on clock gating and operand isolation; ASIC=1 as well builds the gates as latch and AND instead of clock enables
-# CHECK=1 adds assertions, a consistency check of the register free list, random data in idle gated registers, and gating counts
+# CHECK=1 adds assertions, consistency checks of the register free list and of the reorder buffer, random data in idle gated registers, and gating counts
 # each combination has a folder of its own, such as build-small-gated-check
 # CORES=4 builds four cores that share a larger L2, into build-quad
 # TIER=mixed builds two big and two small cores with that L2, into build-mixed-quad

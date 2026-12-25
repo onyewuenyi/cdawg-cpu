@@ -135,22 +135,24 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [DW-1:0]  rk;                      // constants, written to their registers at rename
   logic [NKC-1:0] kc_v;  preg_t [NKC-1:0] kc_p;  xlen_t [NKC-1:0] kc_d;
   preg_t [NAR-1:0] amt;
-  // reorder buffer: its CW oldest entries, the first of them being the instruction at the head
+  // reorder buffer: its CW oldest instructions, the first of them being the one at the head
   robid_t         rob_head, rob_tail;
-  wire robid_t    rob_n = rob_tail - rob_head;
+  robid_t [DW-1:0] rid;                    // numbers of the group being renamed
+  logic           rob_ok, rob_gok;         // room for it; in groups, whatever the log has
+  logic [CW-1:0]  cwv;
   uop_t [CW-1:0]  cw;
   rstat_t [CW-1:0] cr;
   logic [CW-1:0]  cv;                      // committing
   logic [3:0]     nc, nbr;
-  rename ren(.clk, .rst, .dqv, .dq, .rob_tail, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .xr_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
-             .rob_empty(rob_n == 0));
+  rename ren(.clk, .rst, .dqv, .dq, .rid, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .xr_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
+             .rob_empty(rob_head == rob_tail));
 
   logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy, iqv_rdy;
   // the serial unit changes registers in place, so later vector instructions wait at rename until it is done
-  logic           sv_v, vecw;
+  logic           sv_v, vecw, sv_cm;       // sv_cm: it commits
   robid_t         sv_rob;
   always_comb begin vecw = 0; for (int i = 0; i < DW; i++) if (dqv[i] && (dq[i].isv || isser(dq[i]))) vecw = 1; end
-  assign ren_go = |dqv && !cf && !(sv_v && vecw) && iqv_rdy && regs_ok && ck_ok && !kill.valid && !brd.valid && rob_n <= robid_t'(NROB - DW)
+  assign ren_go = |dqv && !cf && !(sv_v && vecw) && iqv_rdy && regs_ok && ck_ok && !kill.valid && !brd.valid && rob_ok
                   && lqid_t'(lq_tail - lq_head) <= lqid_t'(NLQ - DW)
                   && sqid_t'(sq_tail - sq_head) <= sqid_t'(NSQ - DW)
                   && iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy;
@@ -527,7 +529,7 @@ module core import ooo_pkg::*; import cvw::*; (
     else if (yst == Y_EX && hop == S_HFENCE && y_fin && !y_exc) tlb_flush = hu.instr[30] ? '{1'b1, 1'b0, 47'b0, 1'b0, 16'b0}
                                                                             : '{1'b1, hu.instr[19:15] != 0, sa[58:12], hu.instr[24:20] != 0, sb[15:0]};
   end
-  wire         head_v = rob_n != 0;
+  wire         head_v = rob_head != rob_tail;
   assign hu = cw[0];
   assign ns_v = yst == Y_EX && (y_mem || vm_v || (y_hv && !hlv_ill && !hl_gap));
   logic        v_fin, v_exc, v_mexc, v_dirty, vcw, vxsat;
@@ -612,7 +614,7 @@ module core import ooo_pkg::*; import cvw::*; (
       uop_t c;
       c = cw[i];
       // instructions past a branch that is being recovered this cycle are on the wrong path
-      if (!stop && robid_t'(i) < rob_n && cr[i].done_a && cr[i].done_b && !(kill.valid && younger(c.rob, kill.rob))) begin
+      if (!stop && cwv[i] && cr[i].done_a && cr[i].done_b && !(kill.valid && younger(c.rob, kill.rob))) begin
         if (cr[i].exc) begin
           stop = 1;
           if (i == 0) begin
@@ -653,6 +655,8 @@ module core import ooo_pkg::*; import cvw::*; (
       end else stop = 1;
     end
     cinstr = ncl;
+    sv_cm = 0;
+    for (int i = 0; i < CW; i++) if (cv[i] && cw[i].rob == sv_rob) sv_cm = 1;
   end
   assign tr_trap = trap; assign tr_int = trap_int; assign tr_cause = trap_int ? 5'(irq_cause) : cr[0].cause; assign tr_tval = cr[0].tval;
   always_ff @(posedge clk) begin
@@ -671,11 +675,13 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NFF-1:0]  ff_v;  robid_t [NFF-1:0] ff_rob;  logic [NFF-1:0][4:0] ff_d;
   logic [NBN-1:0]  bn_v;  robid_t [NBN-1:0] bn_rob;
   logic [NALU-1:0] br_v;  robid_t [NALU-1:0] br_rob;
+  logic [1:0]      bq_v;  robid_t [1:0] bq_rob;         // branches, which only the first two pipes resolve
   robid_t [NSTD-1:0] sd_rob;
   logic [NLD:0][4:0] lx_cause;
   always_comb begin
     int k;
     for (int p = 0; p < NALU; p++) begin br_v[p] = ex_alu[p] && !dead(ex[p].rob); br_rob[p] = ex[p].rob; dn_v[p] = br_v[p]; dn_rob[p] = ex[p].rob; end
+    for (int p = 0; p < 2; p++) begin bq_v[p] = ex_v[p] && ex[p].fu == FU_BR && !dead(ex[p].rob); bq_rob[p] = ex[p].rob; end
     k = NALU;
     dn_v[k] = m3_v && !dead(m3.rob);    dn_rob[k] = m3.rob;    k = k + 1;
     dn_v[k] = div_done && !div_kill;    dn_rob[k] = divu.rob;  k = k + 1;
@@ -699,12 +705,12 @@ module core import ooo_pkg::*; import cvw::*; (
     dn_v[k] = sta_v;   dn_rob[k] = sta_rob;
     for (int p = 0; p < NSTD; p++) sd_rob[p] = rs[p].rob;
   end
-  rob #(.ND(NDN), .NF(NFF), .NB(NBN)) rob(.clk, .rst, .ren_go, .dqv, .ru, .dn_v, .dn_rob, .ff_v, .ff_rob, .ff_d, .br_v, .br_taken(ex_taken), .br_misp(NALU'(bmis)), .br_rob, .br_tgt(ex_tgt),
+  rob #(.ND(NDN), .NF(NFF), .NB(NBN)) rob(.clk, .rst, .ren_go, .dqv, .dq, .rid, .ok(rob_ok), .gok(rob_gok), .ru, .dn_v, .dn_rob, .ff_v, .ff_rob, .ff_d, .br_v(bq_v), .br_taken(ex_taken[1:0]), .br_misp(bmis), .br_rob(bq_rob), .br_tgt(ex_tgt[1:0]),
     .lx_v, .lx_rob, .lx_tval, .lx_cause, .bn_v, .bn_rob, .viol_v, .viol_rob, .lost_v, .lost_rob, .sd_v, .sd_rob,
     .hd_v(y_fin), .hd_exc(y_exc), .hd_cause(y_cause), .hd_ffv(hop == S_VEC && !y_exc), .hd_ff(v_ffl),
     .hd_tval(y_mem ? ns_a : y_hv && !hlv_ill ? (y_exc ? ns_a : '0) : (hop == S_VEC && v_mexc) ? pm(v_tval, dctx) : y_exc ? 64'(hu.instr) : '0),
     .hc_v(rw_v && rw_done && rw_res[1]), .hc_cause(rw_res == 2'd3 ? cr[0].cause + 5'd8 : cr[0].cause == 5'd12 ? 5'd1 : cr[0].cause == 5'd13 ? 5'd5 : 5'd7),
-    .nc, .cf, .kill, .rob_head, .rob_tail, .cw, .cr);
+    .nc, .cf, .kill, .rob_head, .rob_tail, .cwv, .cw, .cr);
 
   // ------------------------------------------------------------------ wake-up and state update
   always_comb begin
@@ -735,7 +741,7 @@ module core import ooo_pkg::*; import cvw::*; (
 
       // the serial vector instruction in flight, if any
       if (cf || (sv_v && kill.valid && younger(sv_rob, kill.rob))) sv_v <= 0;
-      else if (sv_v && nc != 0 && sv_rob - rob_head < robid_t'(nc)) sv_v <= 0;
+      else if (sv_v && sv_cm) sv_v <= 0;
       else if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && isser(ru[i])) begin sv_v <= 1; sv_rob <= ru[i].rob; end
       if (trap) vser <= 0;
       else if (cflush && nc == 0 && cr[0].bnc && !cr[0].exc) vser <= 1;
@@ -749,7 +755,7 @@ module core import ooo_pkg::*; import cvw::*; (
     if (ren_go) for (int i = 0; i < DW; i++) td_n += 3'(dqv[i]);
     if (kill.valid || brd.valid || cf || (recov && !(|dqv))) td_why = 4'd1;
     else if (!(|dqv) || ren_go) td_why = ic_wait ? 4'd2 : 4'd3;                   // instruction cache; fetch bandwidth
-    else if (rob_n > robid_t'(NROB - DW)) td_why = 4'd4;
+    else if (!rob_ok) td_why = rob_gok ? 4'd14 : 4'd4;                             // the log of registers, or the groups
     else if (!iqi_rdy) td_why = 4'd5;
     else if (!iqm_rdy) td_why = 4'd6;
     else if (!iqs_rdy) td_why = 4'd7;
@@ -760,7 +766,7 @@ module core import ooo_pkg::*; import cvw::*; (
   end
   assign ev[5] = kill.valid; assign ev[6] = |viol_v || |lost_v; assign ev[7] = cf;
   assign ev[8] = ren_go; assign ev[9] = |dqv && !ren_go; assign ev[10] = !(|dqv);
-  assign ev[11] = rob_n > robid_t'(NROB - DW); assign ev[12] = !(iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy);
+  assign ev[11] = !rob_ok; assign ev[12] = !(iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy);
   assign ev[13] = |dw_busy;                                                       // data page walk under way
   assign ev[14] = head_v && !cr[0].done_a && hu.fu == FU_LD;                      // the oldest instruction is a load without its data
   assign ev[15] = yst == Y_EX && hop == S_VEC;                                   // a vector instruction runs one element at a time

@@ -9,7 +9,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 |---|---|---|
 | 48-byte fetch, 8-wide decode/rename | up to 64-byte, 6-wide | part |
 | 8-wide retire | 8-wide | done |
-| 384-entry fused ROB (1,536 only if every entry holds four instructions) | 256 entries, one instruction each | part |
+| 384-entry fused ROB (1,536 only if every entry holds four instructions) | 128 groups of up to 4 instructions (512 only if every group is full), the registers they write in a separate log | part |
 | 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, 1,024-entry indirect predictor | part |
 | 2K-op micro-op cache, loop streaming | - | todo |
 | Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it; lui+addi and auipc+addi become one constant at rename, so a jalr or load after them does not wait | part |
@@ -69,7 +69,8 @@ Dispatch slots lost, from `+stats` on CoreMark and the kernels in `bench/kernels
 
 - Branchy code (sort, tree search, interpreter, string scan) loses about half its slots to mispredicted paths and the refill
   after them, and 20 to 40% to fetch bandwidth. The instruction cache costs almost nothing in any of them.
-- Floating-point loops wait on a full ROB; CoreMark waits on its schedulers.
+- Floating-point loops waited on a full ROB and CoreMark on its schedulers. Since the dispatch buffers and the grouped ROB (below),
+  both wait mostly on branch checkpoints: 25% of matrix multiply's slots and 20% of CoreMark's.
 
 What each change bought:
 
@@ -211,10 +212,26 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   CoreMark 4.9%, so a buffer does not replace the wake-up window, and the sizes stay. `+stats` now separates scalar registers,
   vector registers and checkpoints. The combinational loop through `ren_go` that lint used to report is gone: a buffer's room
   does not depend on the group being renamed.
+- **Reorder buffer in groups, registers in a log.** The ROB held 256 instructions of 546 bits each: the whole renamed instruction
+  and its status. Now an instruction keeps 30 bits. What is rare is kept once for a group of up to 4 consecutive instructions
+  (287 bits): the address of the first, one exception, and the fields of one special instruction, which ends the group: a branch,
+  a jump, a system instruction or a vsetvl. The registers an instruction writes are in a log with an entry (30 bits) only for those
+  that write one, and a mispredicted branch cuts the log back to where its group ended. An instruction's number is its group and
+  its place there, so numbers still say which of two is older. For commit, `rob` puts the 8 oldest together again. Storage, counted
+  from the widths in the source: 67,456 bits for 128 groups, 512 numbers and 512 log entries, against 139,776; small core 16,352
+  (32 groups, 128 log entries) against 33,920. That is 48% of the bits on both, for a window that holds more. Not counted: the
+  encoding of every instruction and a vector store's queue entry, which only the commit trace of the test bench reads (19,968 and
+  4,736 bits). Matrix multiply 42,975 to 38,703 cycles, random loads 56,790 to 56,486, CoreMark 169,834 to 169,657; paged loads and
+  the triad 0.3% slower, the others within 0.1%. Small core: random loads 175,999 to 139,124, matrix multiply 73,101 to 68,047,
+  paged loads 352,165 to 348,140, triad 429,074 to 425,878. The log is as large as the numbers, so it never fills first: with half
+  as many entries matrix multiply took 40,766 and the small core's random loads 146,741. Groups of 8, and half as many of them,
+  would save another 18,000 bits and made CoreMark 0.6%, strided loads 0.8% and matrix multiply 2.0% slower: a branch ends a
+  group, so few groups get that long. `+stats` separates ROB groups from its log, and a `CHECK=1` build keeps every renamed instruction whole and compares it with
+  what `rob` puts together.
 
 ## Two sizes from one source
 
-`rtl/common/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, a 64-entry ROB instead of 256, 256
+`rtl/common/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, 32 groups in its ROB instead of 128, 256
 physical registers instead of 512, and schedulers, queues and predictor tables a quarter to a half the size.
 
 | Cycles | Big | Small |
@@ -336,8 +353,9 @@ fix could recover, not a forecast. Best first; none is started.
       letting the compiler use Zicond made string scan 6% slower and the interpreter 4% slower, and left sort unchanged.
 - [ ] 256 vector registers instead of 128: fp16 prefill 14,863 to 8,715 cycles, under 2% elsewhere, and it costs area. Also sum vectors in any
       order where the standard allows it (`vfredusum`).
-- [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger ROB. Random and paged loads
-      lose 70% and 81% of slots to a full ROB. Large change. Strided loads lose 73% to branch checkpoints, yet 128 of them gain only 1.2%: they are full because the oldest load waits.
+- [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger window. Random, paged and
+      strided loads lose 70%, 81% and 73% of slots to branch checkpoints, which are full because the oldest load waits. Large change.
+      128 checkpoints gained strided loads only 1.2% (measured before the ROB was grouped, when the other two waited on the ROB).
 
 Needed to judge these:
 

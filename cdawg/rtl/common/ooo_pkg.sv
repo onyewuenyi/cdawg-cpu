@@ -33,7 +33,8 @@ package ooo_pkg;
 `ifdef CDAWG_SMALL
   localparam int DW     = 3;           // decode / rename / dispatch width
   localparam int CW     = 4;           // commit width
-  localparam int ROBL   = 6;           // log2 reorder buffer entries
+  localparam int RGL    = 5;           // log2 groups of the reorder buffer
+  localparam int RLL    = 7;           // log2 entries of its log of registers written
   localparam int PRL    = 8;           // log2 physical registers, integer and floating point together
   localparam int LQL    = 5;           // log2 load queue entries
   localparam int SQL    = 4;           // log2 store queue entries
@@ -59,7 +60,8 @@ package ooo_pkg;
 `else
   localparam int DW     = 6;
   localparam int CW     = 8;
-  localparam int ROBL   = 8;
+  localparam int RGL    = 7;
+  localparam int RLL    = 9;
   localparam int PRL    = 9;
   localparam int LQL    = 7;
   localparam int SQL    = 6;
@@ -94,6 +96,8 @@ package ooo_pkg;
   localparam int NMVL   = 5;           // log2 eliminated moves in flight
   localparam int NKC    = 2;           // values known at rename that a group may write to their registers there
   localparam int NMSHR  = 1 << MSL;
+  localparam int GSL    = 2;           // log2 instructions in a group of the reorder buffer
+  localparam int ROBL   = RGL + GSL;   // an instruction's number there: its group and its place in it
   localparam int NROB   = 1 << ROBL;
   localparam int NPR    = 1 << PRL;
   localparam int NVPR   = 1 << VPL;

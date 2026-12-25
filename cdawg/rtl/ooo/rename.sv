@@ -7,7 +7,7 @@ module rename import ooo_pkg::*; (
   input  logic               clk, rst,
   input  logic [DW-1:0]      dqv,              // decoded group
   input  uop_t [DW-1:0]      dq,
-  input  robid_t             rob_tail,
+  input  robid_t [DW-1:0]    rid,              // their numbers in the reorder buffer
   output uop_t [DW-1:0]      ru,               // the same, renamed
   output logic [DW-1:0]      rk,               // its value is known here and written at once
   output logic [NKC-1:0]     kc_v,             // those values
@@ -79,7 +79,7 @@ module rename import ooo_pkg::*; (
     smt_n = sm_tail; sh_nv = sh_v; sh_np = sh_p; sh_use = '0; sm_ns = '{default: '0};
     for (int i = 0; i < DW; i++) begin
       ru[i] = dq[i];
-      ru[i].rob = rob_tail + robid_t'(i);
+      ru[i].rob = rid[i];
       ru[i].ps1 = rat_n[dq[i].rs1]; ru[i].ps2 = rat_n[dq[i].rs2]; ru[i].ps3 = rat_n[dq[i].rs3];
       ru[i].ps4 = rat_n[dq[i].rs4]; ru[i].ps5 = rat_n[dq[i].rs5];
       ru[i].lq = lqt_n; ru[i].sq = sqt_n; ru[i].ck = ckt_n;

@@ -217,15 +217,15 @@ int main(int argc, char** argv) {
     if (NC > 1 && harts > 1) { printf("  instructions of each core:"); for (auto& h : H) printf(" %llu", h.inst); printf("\n"); }
     if (stats) for (int k = 0; k < 18; k++) if (*EV[k]) printf("  %-18s %10llu\n", EV[k], ev[k]);
     if (stats) {                             // where every dispatch slot went; the shares add up to 100%
-      static const char* W[14] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB full", "integer scheduler", "memory scheduler",
-        "store-data scheduler", "FP/vector scheduler", "load queue", "store queue", "scalar registers", "vector registers", "branch checkpoints"};
+      static const char* W[15] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB groups", "integer scheduler", "memory scheduler",
+        "store-data scheduler", "FP/vector scheduler", "load queue", "store queue", "scalar registers", "vector registers", "branch checkpoints", "ROB register log"};
       u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = (double)DW * wc; printf("  -- dispatch slots, %% of %llu cycles x %d\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, DW, "committed", 100 * wi / n, "wrong path", 100 * (double)(s64)(disp - wi) / n);
-      for (int k = 1; k < 14; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n);
+      for (int k = 1; k < 15; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n);
       printf("  -- finished at rename, never issued: %.1f%% of committed instructions\n", wi ? 100.0 * noiss / wi : 0.0);
       // What limits the program.  Retiring over 60% of the slots counts as busy; otherwise the largest loss decides, and a full
       // window or scheduler is explained by what the oldest instruction and the memory bus were doing.
       auto P = [&](u64 x) { return 100.0 * x / wc; }; double front = 100 * (td[2] + td[3]) / n, spec = 100 * (td[1] + (double)(s64)(disp - wi)) / n, back = 0, ret = 100 * wi / n;
-      for (int k = 4; k < 14; k++) back += 100 * td[k] / n;
+      for (int k = 4; k < 15; k++) back += 100 * td[k] / n;
       double line = 64.0 * (rds + wrs) / wc, lat_ = rds ? (double)occ / rds : 0;
       printf("  -- memory: %.1f bytes/cycle, bus busy %.1f%%, %.1f reads in flight, %.0f cycles each; load at ROB head %.1f%%, page walk %.1f%%, serial vector %.1f%% of cycles\n",
         line, P(bus), (double)occ / wc, lat_, P(ev[14]), P(ev[13]), P(ev[15]));
