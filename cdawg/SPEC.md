@@ -347,17 +347,18 @@ energy is not known: neither has been measured.
 core is a second renamed copy (`core_m`, `ooo_pkg_m`), made by `make_small_copy.py --mid`. `make mp` runs the ordering, atomic and
 lock tests on it, with every load and store checked, and the regression does so with new seeds.
 
-| Work, cycles on four cores | One big, one mid, two small |
-|---|---|
-| Matrix multiply, a quarter for each core | 67,088 |
-| Matrix multiply, each free core takes the next row | 57,079 |
-| Triad over 6 MiB | 311,844 |
-| Private sums, one atomic each | 31,399 |
-| Atomics on one counter | 44,802 |
-| A lock and its data | 60,946 |
+| Work, cycles on four cores | Four small | Two and two | One big, one mid, two small |
+|---|---|---|---|
+| Matrix multiply, a quarter for each core | 67,524 | 67,076 | 67,088 |
+| Matrix multiply, each free core takes the next row | 69,724 | 57,038 | 57,079 |
+| Triad over 6 MiB | 333,289 | 312,341 | 311,844 |
+| Private sums, one atomic each | 31,086 | 31,225 | 31,399 |
+| Atomics on one counter | 45,262 | 44,691 | 44,802 |
+| A lock and its data | 61,470 | 60,971 | 60,946 |
 
-Measured on 2026-12-25 with `run_scale.sh`; the table above it is older than that day's changes to the cores, so the two are not
-compared here. Linux has not been booted on this build.
+All three columns were measured on 2026-12-25 with `run_scale.sh`; the table of the section above is older than that day's
+changes to the cores. On this work a mid-size core in place of the second big one costs nothing that can be seen: rows handed out
+as cores become free take 57,079 cycles against 57,038. Linux has not been booted on this build.
 
 ## Still to verify
 
