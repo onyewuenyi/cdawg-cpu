@@ -53,6 +53,55 @@ The trace holds no vector results or exception flags, so for those the architect
 
 The review removed a fourth gate: it covered only 7 registers, and in the serial vector engine its enable came from slow decode logic.
 
+## Second block: the vector pipes
+
+Measured 2026-12-25 on the commit after `06d13cd6a`. Same switch (`GATING=1`); `GATE_VPIPE` in `ooo_pkg` switches the block by itself.
+
+- Each `vpipe` has three groups: the operands and selects of V1 (777 registers), the results of V2 (614), and what an operation of four
+  cycles takes along through V3 and V4 (588). The pipe with multiply, reductions and crypto has two more: results on their way to V4
+  (512) and the three stages of `vcrypto` (384), whose operands are held at zero unless the operation is a crypto one. That is 4,854
+  registers behind 8 gates in each core.
+- Each pipe has its own valid bits, so a pipe without work is not clocked whatever the other does. V3 and V4 are clocked only for an
+  operation of four cycles; one of two cycles never reaches them.
+- What says that a stage holds something, and of what kind, stays on the free-running clock: 4 valid bits and 34 control bits a pipe.
+- Registers that only carry a result computed in V1 (multiply, reductions, dot product, crypto) share one enable per chain: they exist
+  for synthesis to move into the logic, and registers with different enables cannot be moved past each other. Whether synthesis then
+  does so is unavailable.
+- The copy of the instruction record that each pipe held, four of 401 bits, is gone: a pipe keeps 15 bits of it and the control
+  above. That is a removal, not gating, and is not counted in any figure here.
+
+| Program | Big core, 4,854 registers | Small core, 4,854 registers |
+|---|---|---|
+| ai_fp32_blocked | 60.0% | 32.9% |
+| ai_fp16 | 35.5% | 26.0% |
+| ai_decode | 31.8% | 27.6% |
+| the other 12 | 0% | 0% |
+| mean of 15 | 8.5% | 5.8% |
+
+Share of cycles in which the registers need a clock (proxy, as above). By group on the big core in ai_decode: V1 and V2 42%, V3 and V4
+21%, results on their way 27%, crypto 0%. In the small core's ai_fp32_blocked run one pipe needs a clock in 77% of cycles and the
+other in 8%. The count includes the upper results of the pipe without multiply, which are constant.
+
+| Check | Result |
+|---|---|
+| Retired instructions and their cycles, 15 benchmarks, three gated builds of each core | 90 of 90 runs identical to ungated |
+| Cycle counts with gating off (the ungated logic was rewritten too) | identical to the baseline, 30 runs |
+| Vector and vector-crypto architecture tests, 17 suites, with gating, assertions and random idle data | 1,487 of 1,487 (big), 1,487 of 1,487 (small) |
+| The same with latch-based gates | 1,487 of 1,487 (big), 1,487 of 1,487 (small) |
+| Random vector programs against Sail, with gating, assertions and random idle data | 20 of 20 (big), 20 of 20 dense ones (small) |
+
+On the big core with latches, the log counted 1,486: the pass line of `Zve32x-vlseg3e32ff.v-00` was merged with a line of another
+simulator writing to the same log. Run alone it passes, in the same 62,552 cycles. The benchmarks hold no vector crypto, so only the
+architecture tests exercise that gate and the isolation in front of it.
+
+The first version was reviewed against the checklist in `.claude/skills/review-power-rec` by a reviewer that saw only the diff. It
+found no wrong value and three things to change, all done: bits that say what kind of operation a stage holds were inside the gated
+groups; each stage of a result chain had its own enable, which would have stopped synthesis moving those registers; and V3 and V4
+were clocked for operations of two cycles.
+
+Cost: 8 clock gates and 384 AND gates on the crypto operands in each core, 2 flops of enable logic, no cycles (measured). Area, clock
+speed and power: unavailable.
+
 ## What to gate next
 
 The big core has 82,346 registers outside arrays of 16 or more entries (measured from the source; synthesis will remove unused ones). The
@@ -62,17 +111,16 @@ the same 15 benchmarks, measured with counters in a scratch copy of the RTL. "Id
 | Order | Group | Registers | Clock needed: mean, highest | Idle (proxy) | Why this place |
 |---|---|---|---|---|---|
 | 1 | L2 response pipe, 9 of its 10 stages (`l2`) | 4,680 | 2.8%, 13% | 4,549 | Simplest: wide data, and each stage's enable is the valid bit in the stage before it |
-| 2 | Vector pipe data, V1 to V4, with crypto (`vpipe`, `vcrypto`) | 5,376 | 7.8%, 46% | 4,957 | Same pattern and enables as the pilot. Crypto logic runs on every operand today: isolate it too |
-| 3 | Instruction records in the vector pipes (`core`, `vpipe`) | 7,200 | 9.1%, 53% | 6,545 | Large, but see below: remove the copy first |
+| done | Vector pipe data, V1 to V4, with crypto (`vpipe`, `vcrypto`) | 4,854 | 8.5%, 60% | 4,442 | Built: see above. The figures in this row are those measured after it |
+| 3 | Instruction records in the vector pipes (`core`) | 7,200, of which the 3,200 in `vpipe` are now gone | 9.1%, 53% | 6,545 | Trim first, see below |
 | 4 | Records and operands in the scalar floating-point pipes (`core`) | 5,376 | 1.7%, 25% | 5,286 | Almost always idle; first stage's enable comes late, from the scheduler |
 | 5 | Multiply and memory records (`core`) | 2,928 | 9.0%, 20% | 2,666 | As 4 |
 | Last | Integer pipes, load and store pipes (`core`, `lsu`) | 6,792 | 24.8%, 45% | 5,106 | Busiest and most critical for clock speed: wait for timing figures |
 
-- **Do 1 and 2 next.** Together they cover 10,056 registers, about two thirds of the pilot's size, with enables that come straight from
-  registers. Nearly all are data that synthesis cannot remove.
+- **Do 1 next.** Its enables come straight from registers, and nearly all of it is data that synthesis cannot remove.
 - **For 3, 4 and 5, trim before gating.** One instruction record (`uop_t`) is 400 bits and moves down every pipe whole, including the
-  address, predicted target and immediate that later stages may not use. `vpipe` also keeps a second copy of the record that `core` already
-  holds (3,200 registers). Carrying only what is needed saves area as well, and may shrink these groups a lot.
+  address, predicted target and immediate that later stages may not use. Carrying only what is needed saves area as well, and may shrink
+  these groups a lot.
 - **Not covered:** arrays (caches, reorder buffer, queues, register files), which are written only when needed but may still be read
   every cycle, and blocks that were not examined: `ptw`, `vfred`, `decode_stage`, `csr`, `dcache`, `mem_dep_pred` and `rename`.
 

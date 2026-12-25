@@ -92,6 +92,7 @@ package ooo_pkg;
   localparam bit GATING_EN     = 0;
 `endif
   localparam bit GATE_FP_ARITH = GATING_EN;    // fp_arith_pipe
+  localparam bit GATE_VPIPE    = GATING_EN;    // vpipe: the data of each stage, and its crypto
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
   localparam int NMVL   = 5;           // log2 eliminated moves in flight
   localparam int NKC    = 2;           // values known at rename that a group may write to their registers there
@@ -303,6 +304,7 @@ package ooo_pkg;
   typedef struct packed {logic v, ns, z, x; logic [63:0] a; logic [57:0] l2; logic [127:0] d; logic [15:0] bm; logic pv; logic [63:0] pa, pd;} memw_t;
   function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
   function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction     // vector instruction for the serial unit
+  function automatic logic vlong(input uop_t u); return u.op[2:0] > 3'(VO_PRM); endfunction      // vector operation of four cycles, not two
   function automatic hist_t push_hist(input hist_t h, input logic [63:0] epc, input logic [63:0] tgt);
     logic [14:0] f;
     f = epc[15:1] ^ {tgt[13:1], 2'b0} ^ {5'b0, epc[25:16]};

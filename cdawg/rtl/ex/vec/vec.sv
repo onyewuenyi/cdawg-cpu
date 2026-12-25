@@ -308,7 +308,7 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
   // ---- crypto: whole element groups
   wire  [4:0]   vcr = 5'((9'(n) << sew) >> 4), vcs = f6 == 6'h29 ? 5'd0 : vcr;
   logic [255:0] vcy;
-  vcrypto vc(.clk, .f6, .vs1f(vs1), .w64(sew == 3), .d({v[mp[vd + vcr + 5'd1]], v[mp[vd + vcr]]}), .a({v[mp[vs2 + vcs + 5'd1]], v[mp[vs2 + vcs]]}),
+  vcrypto vc(.clk, .en(1'b1), .f6, .vs1f(vs1), .w64(sew == 3), .d({v[mp[vd + vcr + 5'd1]], v[mp[vd + vcr]]}), .a({v[mp[vs2 + vcs + 5'd1]], v[mp[vs2 + vcs]]}),
     .b({v[mp[vs1 + vcr + 5'd1]], v[mp[vs1 + vcr]]}), .y(vcy));
 
   // ---- division, one bit per cycle

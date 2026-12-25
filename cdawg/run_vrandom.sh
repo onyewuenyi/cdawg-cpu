@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 # GEN=vflow: dense code with loops and branches instead.  VU= TU=1: agnostic filling on, programs that do not depend on it
 cd "$(dirname "$0")" || exit 1
+[ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
 export VU=${VU-+vund}
 F=${1:-1} N=${2:-40}; export L=${3:-100} D=$(mktemp -d) SIM=${SIM:-build/Vcdawg_top}
 one() {

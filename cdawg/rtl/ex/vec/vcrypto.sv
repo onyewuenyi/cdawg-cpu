@@ -1,8 +1,9 @@
 // vcrypto.sv - vector crypto: one element group (128 or 256 bits) per operation, fully pipelined
 //   Zvkned (AES), Zvknha/b (SHA-2), Zvkg (GHASH), Zvksed (SM4), Zvksh (SM3)
+// With GATE set, its registers are clocked only while an operation is in them: en says that one is at the inputs.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-module vcrypto (
-  input  logic         clk,
+module vcrypto #(parameter bit GATE = 0, parameter int YW = 256) (   // YW: bits of the result that are kept
+  input  logic         clk, en,
   input  logic [5:0]   f6,
   input  logic [4:0]   vs1f,                 // vs1 field: operation or round number
   input  logic         w64,                  // SHA-512
@@ -139,8 +140,8 @@ module vcrypto (
     for (int k = 0; k < 4; k++) begin sm3c[64*k +: 32] = bsw(h2[64*k +: 32]); sm3c[64*k+32 +: 32] = bsw(h1[64*k +: 32]); end
   end
 
-  // ---- select, then registers that synthesis can move into the logic above
-  logic [255:0] r, r1, r2;
+  // ---- select, then registers that synthesis can move into the logic above.  They share one enable so that it still can.
+  logic [255:0] r;
   always_comb begin
     r = '0;
     case (f6)
@@ -161,5 +162,17 @@ module vcrypto (
       endcase
     endcase
   end
-  always_ff @(posedge clk) begin r1 <= r; r2 <= r1; y <= r2; end
+  typedef struct packed {logic [YW-1:0] r1, r2, y;} st_t;
+  st_t  n, q;
+  logic go;                                  // an operation is somewhere in them
+  if (GATE) begin : g
+    logic e1, e2;                            // in the second, third stage
+    always_ff @(posedge clk) begin e1 <= en; e2 <= e1; end
+    assign go = en | e1 | e2;
+  end else begin : ng
+    assign go = 1;
+  end
+  always_comb begin n.r1 = r[YW-1:0]; n.r2 = q.r1; n.y = q.r2; end
+  gated_regs #(.T(st_t), .GATE(GATE)) regs(.clk, .en(go), .d(n), .q(q));
+  assign y = 256'(q.y);
 endmodule

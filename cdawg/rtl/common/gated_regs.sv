@@ -32,6 +32,6 @@ module gated_regs #(parameter type T = logic, parameter bit GATE = 0) (
   // for run_gating.sh: registers in the group, cycles in which they are needed, cycles
   longint n_en = 0, n = 0;
   always_ff @(posedge clk) begin n <= n + 1; if (en) n_en <= n_en + 1; end
-  final $display("gate %m %0d %0d %0d", $bits(T), n_en, n);
+  final if (GATE) $display("gate %m %0d %0d %0d", $bits(T), n_en, n);
 `endif
 endmodule

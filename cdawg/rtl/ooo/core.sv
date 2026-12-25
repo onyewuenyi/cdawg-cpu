@@ -279,7 +279,6 @@ module core import ooo_pkg::*; import cvw::*; (
       for (int k = 1; k < 5; k++) begin g_v[p][k] <= g_v[p][k-1] && !(k == 1 && p == 0 && isfr) && !dead(g[p][k-1].rob) && !rst; g[p][k] <= g[p][k-1]; end
     end
   assign isfr = g_v[0][0] && g[0][0].op == 6'(VO_FRED);
-  function automatic logic vlong(input uop_t u); return u.op[2:0] > 3'(VO_PRM); endfunction      // takes four cycles
   logic [NALU-1:0] ex_alu;                 // ALU or branch result this cycle
   always_comb for (int p = 0; p < NALU; p++) ex_alu[p] = ex_v[p] && ex[p].fu inside {FU_ALU, FU_BR};
 

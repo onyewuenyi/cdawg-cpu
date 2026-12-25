@@ -228,6 +228,17 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   would save another 18,000 bits and made CoreMark 0.6%, strided loads 0.8% and matrix multiply 2.0% slower: a branch ends a
   group, so few groups get that long. `+stats` separates ROB groups from its log, and a `CHECK=1` build keeps every renamed instruction whole and compares it with
   what `rob` puts together.
+- **Vector pipes clocked only when they work.** Each of the two vector pipes has its own valid bits, and with `GATING=1` the data
+  registers of a stage are clocked only while the stage holds an operation: 4,854 registers behind 8 gates in each core. The third
+  and fourth stages are clocked only for an operation of four cycles, and the crypto unit's operands are held at zero for anything
+  else. In the three vector benchmarks these registers need a clock in 32% to 60% of cycles on the big core and 26% to 33% on the
+  small one, in the other twelve never. Cycle counts and the retired instructions are the same with gating on and off, and the
+  vector and crypto architecture tests pass on the gated builds. The second copy of the instruction record that each pipe carried
+  (four of 401 bits) is removed. Power itself is unavailable; the measurements and the review are in
+  [docs/pilot_report.md](docs/pilot_report.md). Apple's cores have four such pipes and this one keeps two. More were not built,
+  because the vector programs here do not wait for a pipe: in int8 decode and fp16 rename stops for a free vector register (68.5%
+  and 73.5% of slots), and a trial with 256 of them in place of 128 took fp16 from 22,113 to 14,956 cycles and int8 decode from
+  359,601 to 354,489.
 
 ## Two sizes from one source
 
@@ -331,11 +342,11 @@ energy is not known: neither has been measured.
 
 Groups, sizes and measurements are in [docs/pilot_report.md](docs/pilot_report.md). All off by default, as the pilot is.
 
-- [ ] Gate groups 1 and 2: the L2 response pipe (4,680 registers), then the vector pipe data with crypto (5,376), whose operands are
-      isolated too. The simplest: they work the same way as the pilot.
+- [x] Gate group 2, the vector pipe data with crypto, whose operands are isolated too (2026-12-25, see "Ideas from Apple's cores").
+      The second copy of the instruction record that the vector pipes held, about 3,200 registers, went with it.
+- [ ] Gate group 1: the L2 response pipe (4,680 registers). The simplest: it works the same way as the pilot.
 - [ ] Trim the instruction records before gating groups 3 to 5. Each instruction carries a 400-bit record (`uop_t`) down every pipe,
-      including fields that later stages may not need, and the vector pipes hold a second copy of it, about 3,200 registers. Removing
-      that saves area too.
+      including fields that later stages may not need. Removing them saves area too.
 - [ ] Then gate groups 3 to 5: instruction records in the vector pipes, scalar floating-point pipes, multiply and memory records.
 
 ## Still to build: performance

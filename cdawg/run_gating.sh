@@ -23,9 +23,9 @@ echo "traces: $n gated runs identical to the ungated ones"
 for v in build-gated-check build-small-gated-check; do
   echo "-- $v: share of cycles in which the gated registers need a clock, by program"
   for e in "$T"/*.elf; do awk -v p="$(basename "$e" .elf)" '
-    /^gate /{g = $2 ~ /\.fps/ ? 1 : $2 ~ /\.vps/ ? 2 : $2 ~ /\.vfr/ ? 3 : 4; f[g] += $3; a[g] += $3 * $4 / $5; f[0] += $3; a[0] += $3 * $4 / $5}
-    END{if (a[0] == 0) {printf "%-16s no floating point: 0%%\n", p; exit} split("scalar_pipes vector_pipes vector_sums serial_vector", N, " "); printf "%-16s all %6.2f%% of %d registers ", p, 100 * a[0] / f[0], f[0]
-        for (g = 1; g <= 4; g++) printf "| %s %6.2f%% of %d ", N[g], 100 * a[g] / f[g], f[g]; print ""}' "$e.$v.out"; done
+    /^gate /{g = $2 ~ /\.fps/ ? 1 : $2 ~ /\.vps.*\.ln\[/ ? 2 : $2 ~ /\.vps/ ? 3 : $2 ~ /\.vfr/ ? 4 : 5; f[g] += $3; a[g] += $3 * $4 / $5; f[0] += $3; a[0] += $3 * $4 / $5}
+    END{if (a[0] == 0) {printf "%-16s no floating point: 0%%\n", p; exit} split("scalar_pipes vector_fp_lanes vector_pipe_data vector_sums serial_vector", N, " "); printf "%-16s all %6.2f%% of %d registers ", p, 100 * a[0] / f[0], f[0]
+        for (g = 1; g <= 5; g++) printf "| %s %6.2f%% of %d ", N[g], 100 * a[g] / f[g], f[g]; print ""}' "$e.$v.out"; done
 done
 [ $rc = 0 ] && echo "gating: pass" || echo "gating: FAIL"
 exit $rc

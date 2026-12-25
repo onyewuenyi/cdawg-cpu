@@ -51,6 +51,7 @@ and `vec`.
 | Serial vector engine (`vec`) | 1 | 1 |
 | Total | 20 | 12 |
 
-It is the only block with clock gating so far, switched on with `GATING=1`. Its enable follows the operation down the pipe; vector lanes
-without an element stay off. `clock_gate` wraps Wally's `src/generic/clockgate.sv`. Results and
-what to gate next: [pilot_report.md](pilot_report.md).
+It was the first block with clock gating, switched on with `GATING=1`. Its enable follows the operation down the pipe; vector lanes
+without an element stay off. The data registers of the vector pipes (`vpipe`, with its `vcrypto`) are gated the same way, each pipe
+by its own valid bits. `clock_gate` wraps Wally's `src/generic/clockgate.sv`. Results and what to gate next:
+[pilot_report.md](pilot_report.md).
