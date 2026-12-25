@@ -137,20 +137,24 @@ Vector pipes, cycles for the loops in `bench/vec.c` (big core; `bench/run_vec.sh
 
 `bench/ai.c` holds small stand-ins for the CPU side of AI serving; `bench/run_ai.sh` runs them as scalar code, vector code, and vector
 code in groups of up to four registers (x4). `+stats` now ends with memory traffic, reads in flight and a one-line verdict on what
-limits the program. Big core, cycles:
+limits the program. Big core, cycles, measured again on 2026-12-25 after the changes listed under "Ideas from Apple's cores":
 
 | Kernel | Scalar | Vector | Vector x4 | Limited by (best vector version, else scalar) |
 |---|---|---|---|---|
-| Prefill, int8 | 458,099 | 223,839 | 55,394; 21,693 with dot product | dependencies or execution units; with dot product, branch prediction: 12 multiply-adds per cycle |
-| Prefill, fp16 | 117,705 | 32,763 | 14,863 | vector registers, held while the sums are added in order |
-| Prefill, fp32, four tokens at once | 245,378 | - | 51,833 | dependencies or execution units: 5.1 multiply-adds per cycle, 8 possible |
-| Decode, int8, 768 KiB | 1,338,631 | 764,857 | 258,587; 107,946 with dot product | dependencies or execution units |
-| Decode, fp32, 768 KiB | 749,053 | 221,413 | 114,777 | dependencies or execution units; memory bus 32% busy |
-| Attention over KV cache | 513,117 | 154,330 | 119,298 | dependencies or execution units |
-| Embedding lookup | 453,758 | 143,361 | 143,092 | memory latency; 3 reads in flight, 32 possible |
-| Embedding lookup, 4K pages | 533,319 | 170,018 | 169,806 | memory latency; a page walk is under way 47% of the time |
-| Tokenizer | 265,204 | - | - | branch prediction: 69% of slots |
-| Graph search | 1,990,363 | - | - | memory latency, then branch prediction |
+| Prefill, int8 | 438,375 | 206,937 | 55,257; 21,584 with dot product | with dot product, branch prediction: 39% of slots |
+| Prefill, fp16 | 108,031 | 32,764 | 7,711 | vector registers: rename stops for one in 49% of slots |
+| Prefill, fp32, four tokens at once | 243,736 | - | 33,301 | the two floating-point pipes: 8 pieces of multiply-add an iteration, 4 cycles |
+| Decode, int8, 768 KiB | 1,317,698 | 745,461 | 250,822; 128,974 with dot product | a full vector scheduler (63% of slots); memory bus 29% busy |
+| Decode, fp32, 768 KiB | 739,187 | 210,118 | 116,092 | a full vector scheduler (51%), load queue (16%); memory bus 32% busy |
+| Attention over KV cache | 498,915 | 150,111 | 116,527 | store-data scheduler (31%), vector scheduler (19%), load queue (15%) |
+| Embedding lookup | 363,381 | 98,083 | 98,112 | store-data scheduler (51% of slots); 5 reads in flight, 32 possible |
+| Embedding lookup, 4K pages | 413,400 | 119,083 | 119,949 | address translation: a page walk is under way 64% of the time |
+| Tokenizer | 265,973 | - | - | branch prediction: 75% of slots |
+| Graph search | 1,794,693 | - | - | branch prediction (51% of slots), then fetch (23%) |
+
+Against the core of 2026-12-23: embedding lookup 144,076 to 98,083, fp32 prefill 51,833 to 33,301, fp16 prefill 14,863 to 7,711,
+attention 121,344 to 116,527, int8 decode 258,941 to 250,822; int8 decode with the dot product is slower, 107,456 to 128,974
+(see the vector registers under "Ideas from Apple's cores").
 
 The first items below were built from an earlier version of this table. What each bought:
 
@@ -246,7 +250,21 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   still stops for a vector register in 49.2% of slots, and in int8 decode it now stops for a full vector scheduler (50.7%). Cost,
   from the widths in the source: 16,384 bits of registers and 1,152 of free list; area is unavailable. The other two cores keep
   theirs: 128 in place of 64 gave the small core 4.3% in fp16 and 6.3% in fp32 prefill and cost it 0.9% in int8 decode, and 256 in
-  place of 128 gave the mid-size core 2.7% and 2.3%.
+  place of 128 gave the mid-size core 2.7% and 2.3%. Over the 27 runs of the AI table (`bench/run_ai.sh`): fp16 prefill x4 14,863
+  to 7,711, the four embedding lookups 20% to 22% faster (126,349 to 98,083), fp32 decode 2.9% and 4.1% faster, and one loss:
+  int8 decode with the dot product 113,057 to 128,974 (14.1% slower). There the larger window makes the prefetcher worse: L1
+  prefetches 10,758 to 9,440, data cache misses 1,698 to 3,016, order violations 6 to 13. The other 17 runs move by under 1%.
+- **A sum that adds to itself, a cycle sooner: tried, not merged.** Apple's cores take the addend of a multiply-add late, so that
+  `acc = acc + a*b` follows itself faster than a multiply-add takes. Built as a trial: `fp_arith_pipe` multiplies in its first
+  stage and adds in its second, a vector multiply-add that adds to its old destination (`vfmacc` and the like) is woken a cycle
+  early for that operand, and its V1 takes the value from the fourth stage of the pipe that makes it. The chain goes from 4 cycles
+  to 3. The trial passes lint, the floating-point and vector architecture tests (649 of 649), 50 random vector programs against
+  Sail and the 15 benchmarks. Measured on the AI table: fp16 prefill x4 7,711 to 7,431 (3.6%), attention x4 116,527 to 115,883
+  (0.6%), the other 25 runs identical. It costs about 490 registers a lane as modelled (20 lanes on the big core) and a second
+  wake-up in the vector scheduler, so it is left out until it can pay. Why it does not yet: in the dot product a compiler makes
+  (fp32 decode, 4.3 cycles an iteration) each `vle32.v` also waits 4 cycles for the one before it, because the loop runs
+  tail-undisturbed and a load merges into its old destination; and the fp32 prefill written with four sums is limited by the two
+  pipes, not by the chain. Both loops have to go for either to gain.
 
 ## Three sizes from one source
 
@@ -423,6 +441,12 @@ fix could recover, not a forecast. Best first; none is started.
       strided loads lose 70%, 81% and 73% of slots to branch checkpoints, which are full because the oldest load waits. Large change.
       128 checkpoints gained strided loads only 1.2% (measured before the ROB was grouped, when the other two waited on the ROB).
 
+- [ ] Let a vector load start before its old destination is ready: it is needed only when the data is merged. Under the
+      tail-undisturbed policy, which compilers set for a whole reduction loop, every load of a dot product waits 4 cycles for the
+      load before it. Then merge the late addend of the multiply-add (see "Ideas from Apple's cores"): together they should take
+      the dot product from 4.3 cycles an iteration towards 3 (estimate).
+- [ ] int8 decode with the dot product lost 14% to the 256 vector registers: find out why the stride prefetcher does worse with
+      the larger window.
 - [ ] Find out why a store queue of 32 entries is slower on the triad than one of 16 or 64 (mid-size core: 562,836 cycles against
       431,611 and 415,776), and why the mid-size core trails the small one in tree search.
 
