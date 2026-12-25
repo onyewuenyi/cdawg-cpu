@@ -29,7 +29,7 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 |---|---|
 | `rtl/common` | `ooo_pkg`: every size (its one `CDAWG_SMALL` switch is what `make_small_copy.py` turns over for a mixed build), both cores (`CDAWG_SMALL`), shared types, gating switches; `gated_regs`, `clock_gate`, `operand_isolate` |
 | `rtl/fe` | front end: fetch, I-cache, branch prediction, instruction buffer, scalar and vector decode |
-| `rtl/ooo` | out-of-order control: `rename`, `rob`, `iq`, `int_regfile`, `csr`; `core` connects everything and holds the pipes, serial unit and commit |
+| `rtl/ooo` | out-of-order control: `rename`, `rob`, `dispatch_buf`, `iq`, `int_regfile`, `csr`; `core` connects everything and holds the pipes, serial unit and commit |
 | `rtl/ex/int`, `rtl/ex/fp`, `rtl/ex/vec` | integer, floating-point and vector units |
 | `rtl/mem`, `rtl/l2` | `lsu` (pipes and queues), L1 data cache, prefetch and dependence prediction, TLB and page walker; L2 |
 | `tb`, `bench`, `act`, `linux` | simulator harness and checking model; benchmarks; generated architecture-test configuration; device tree, boot test, image build and kernel options |

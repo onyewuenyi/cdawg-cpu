@@ -14,6 +14,7 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `rename` | rename maps, free lists, branch checkpoints; moves, constants and instructions without a result finish here |
 | | `rob` | reorder buffer |
 | | `iq`, `iq_split` | schedulers: one shared by several ports, or one per port |
+| | `dispatch_buf` | where renamed instructions wait, in order, for room in their scheduler |
 | | `int_regfile` | integer and floating-point registers, with bypass |
 | | `csr` | CSRs, traps, privilege |
 | `ex/int` | `alu`, `mulpipe`, `divider` | |

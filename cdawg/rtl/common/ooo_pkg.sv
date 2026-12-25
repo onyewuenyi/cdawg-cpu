@@ -44,6 +44,11 @@ package ooo_pkg;
   localparam int QSTD   = 12;          // store-data scheduler
   localparam int QFP    = 12;          // floating-point scheduler
   localparam int QV     = 12;          // vector scheduler
+  localparam int DBI    = 8;           // dispatch buffers, where instructions wait for room in a scheduler: integer,
+  localparam int DBM    = 8;           // memory,
+  localparam int DBS    = 8;           // store data,
+  localparam int DBF    = 8;           // floating point
+  localparam int DBV    = 16;          // and vector; powers of two
   localparam int VPL    = 6;           // log2 physical vector registers
   localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
   localparam int NDTLB  = 32;          // first-level data TLB
@@ -65,6 +70,11 @@ package ooo_pkg;
   localparam int QSTD   = 32;
   localparam int QFP    = 48;
   localparam int QV     = 32;
+  localparam int DBI    = 32;
+  localparam int DBM    = 32;
+  localparam int DBS    = 16;
+  localparam int DBF    = 16;
+  localparam int DBV    = 32;
   localparam int VPL    = 7;
   localparam int TAGEI  = 10;
   localparam int NDTLB  = 64;

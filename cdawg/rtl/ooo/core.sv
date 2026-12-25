@@ -131,7 +131,7 @@ module core import ooo_pkg::*; import cvw::*; (
   sqid_t          sq_tail, sq_head, sq_cp;
   logic [2*NPR-1:0] prdy;                  // register has its value; upper half: vector registers
   uop_t [DW-1:0]  ru;
-  logic           regs_ok, ck_ok;
+  logic           regs_ok, ck_ok, xr_ok;
   logic [DW-1:0]  rk;                      // constants, written to their registers at rename
   logic [NKC-1:0] kc_v;  preg_t [NKC-1:0] kc_p;  xlen_t [NKC-1:0] kc_d;
   preg_t [NAR-1:0] amt;
@@ -142,7 +142,7 @@ module core import ooo_pkg::*; import cvw::*; (
   rstat_t [CW-1:0] cr;
   logic [CW-1:0]  cv;                      // committing
   logic [3:0]     nc, nbr;
-  rename ren(.clk, .rst, .dqv, .dq, .rob_tail, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
+  rename ren(.clk, .rst, .dqv, .dq, .rob_tail, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .xr_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
              .rob_empty(rob_n == 0));
 
   logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy, iqv_rdy;
@@ -197,33 +197,56 @@ module core import ooo_pkg::*; import cvw::*; (
       ep_v[i] = ru[i].op == 6'(VO_ALU) ? 2'b11 : ru[i].op == 6'(VO_FRED) ? 2'b01 : ru[i].op == 6'(VO_FP) ? 2'((1 << NVFP) - 1) : 2'b10;
     end
 
-  logic [DW-1:0]    wt_i, wt_m;
-  always_comb for (int i = 0; i < DW; i++) begin
-    wt_i[i] = dqv[i] && ru[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV};
-    wt_m[i] = dqv[i] && ru[i].fu inside {FU_LD, FU_ST};
-  end
+  // each scheduler is offered the oldest instructions of its kind, waiting or just renamed, and takes those it has room for
+  function automatic logic [DW-1:0] fit(input logic [DW-1:0] v, input logic [7:0] room);
+    logic [7:0] n;
+    n = room; fit = '0;
+    for (int e = 0; e < DW; e++) if (v[e] && n != 0) begin fit[e] = 1; n = n - 1; end
+  endfunction
+  logic [DW-1:0]    bi_v, bi_t, bm_v, bm_t, bs_v, bs_t, bf_v, bf_t, bv_v, bv_t;
+  uop_t [DW-1:0]    bi_u, bm_u, bs_u, bf_u, bv_u;
+  logic [DW-1:0][NSRC-1:0] bi_r, bm_r, bs_r, bf_r, bv_r;
+  logic [DW-1:0][NI-1:0]   bi_p;
+  logic [DW-1:0][NLD:0]    bm_p;
+  logic [DW-1:0][NSTD-1:0] bs_p;
+  logic [DW-1:0][NFP:0]    bf_p;
+  logic [DW-1:0][NVX-1:0]  bv_p;
+  logic [7:0]       iqs_room, iqf_room, iqv_room;
   logic [NI-1:0]    is_v;  uop_t [NI-1:0]   is_u;
   logic [NLD:0]     ms_v;  uop_t [NLD:0]    ms_u;
   logic [NSTD-1:0]  ss_v;  uop_t [NSTD-1:0] ss_u;
   logic [NLD:0]     ld_block;
   logic             div_ok;
-  iq_split #(.N(QINT), .NP(NI), .NW(NWS)) iqi(.clk, .rst, .want(wt_i), .flush_all(cf), .kill, .enq_v(ev_i), .enq(ru), .enq_r(er),
-    .enq_ports(ep_i), .ready(iqi_rdy), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
-  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW), .NS(5)) iqm(.clk, .rst, .want(wt_m), .flush_all(cf), .kill, .enq_v(ev_m), .enq(um), .enq_r(em),
-    .enq_ports(ep_m), .ready(iqm_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
-  iq #(.N(QSTD), .NP(NSTD), .NW(NW), .NS(1)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_s), .enq(us), .enq_r(es),
-    .enq_ports(ep_s), .ready(iqs_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
+  dispatch_buf #(.N(DBI), .NP(NI), .NW(NWS)) dbi(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_i), .in(ru), .in_r(er), .in_ports(ep_i), .ready(iqi_rdy), .prdy,
+    .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .out_v(bi_v), .out(bi_u), .out_r(bi_r), .out_ports(bi_p), .take(bi_t));
+  iq_split #(.N(QINT), .NP(NI), .NW(NWS)) iqi(.clk, .rst, .want(bi_v), .take(bi_t), .flush_all(cf), .kill, .enq(bi_u), .enq_r(bi_r),
+    .enq_ports(bi_p), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
+  dispatch_buf #(.N(DBM), .NP(NLD+1), .NW(NW), .NS(5)) dbm(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_m), .in(um), .in_r(em), .in_ports(ep_m), .ready(iqm_rdy), .prdy,
+    .wk_v, .wk_p, .out_v(bm_v), .out(bm_u), .out_r(bm_r), .out_ports(bm_p), .take(bm_t));
+  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW), .NS(5)) iqm(.clk, .rst, .want(bm_v), .take(bm_t), .flush_all(cf), .kill, .enq(bm_u), .enq_r(bm_r),
+    .enq_ports(bm_p), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
+  dispatch_buf #(.N(DBS), .NP(NSTD), .NW(NW), .NS(1)) dbs(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_s), .in(us), .in_r(es), .in_ports(ep_s), .ready(iqs_rdy), .prdy,
+    .wk_v, .wk_p, .out_v(bs_v), .out(bs_u), .out_r(bs_r), .out_ports(bs_p), .take(bs_t));
+  assign bs_t = fit(bs_v, iqs_room);
+  iq #(.N(QSTD), .NP(NSTD), .NW(NW), .NS(1)) iqs(.clk, .rst, .flush_all(cf), .kill, .enq_v(bs_t), .enq(bs_u), .enq_r(bs_r),
+    .enq_ports(bs_p), .ready(), .room(iqs_room), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .iss_v(ss_v), .iss(ss_u));
 
   logic [NFP:0]     fs_v;  uop_t [NFP:0]    fs_u;
   logic             fdiv_ok;
-  iq #(.N(QFP), .NP(NFP+1), .NW(NWS)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_f), .enq(ru), .enq_r(er),
-    .enq_ports(ep_f), .ready(iqf_rdy), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
+  dispatch_buf #(.N(DBF), .NP(NFP+1), .NW(NWS)) dbf(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_f), .in(ru), .in_r(er), .in_ports(ep_f), .ready(iqf_rdy), .prdy,
+    .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .out_v(bf_v), .out(bf_u), .out_r(bf_r), .out_ports(bf_p), .take(bf_t));
+  assign bf_t = fit(bf_v, iqf_room);
+  iq #(.N(QFP), .NP(NFP+1), .NW(NWS)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(bf_t), .enq(bf_u), .enq_r(bf_r),
+    .enq_ports(bf_p), .ready(), .room(iqf_room), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
 
   logic [NVX-1:0]   gs_v;  uop_t [NVX-1:0]  gs_u;
   logic             isfr;                    // pipe 0 reads the operands of a floating-point reduction
   logic [2:0]       fr_n;
-  iq #(.N(QV), .NP(NVX), .NW(NW), .NS(5)) iqv(.clk, .rst, .flush_all(cf), .kill, .enq_v(ev_v), .enq(ru), .enq_r(er),
-    .enq_ports(ep_v), .ready(iqv_rdy), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .hold(3'(isfr) + fr_n >= 3'd4), .iss_v(gs_v), .iss(gs_u));
+  dispatch_buf #(.N(DBV), .NP(NVX), .NW(NW), .NS(5)) dbv(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_v), .in(ru), .in_r(er), .in_ports(ep_v), .ready(iqv_rdy), .prdy,
+    .wk_v, .wk_p, .out_v(bv_v), .out(bv_u), .out_r(bv_r), .out_ports(bv_p), .take(bv_t));
+  assign bv_t = fit(bv_v, iqv_room);
+  iq #(.N(QV), .NP(NVX), .NW(NW), .NS(5)) iqv(.clk, .rst, .flush_all(cf), .kill, .enq_v(bv_t), .enq(bv_u), .enq_r(bv_r),
+    .enq_ports(bv_p), .ready(), .room(iqv_room), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .hold(3'(isfr) + fr_n >= 3'd4), .iss_v(gs_v), .iss(gs_u));
 
   function automatic logic dead(input robid_t r); return cf || (kill.valid && younger(r, kill.rob)); endfunction
 
@@ -733,7 +756,7 @@ module core import ooo_pkg::*; import cvw::*; (
     else if (!iqf_rdy || !iqv_rdy || (sv_v && vecw)) td_why = 4'd8;
     else if (lqid_t'(lq_tail - lq_head) > lqid_t'(NLQ - DW)) td_why = 4'd9;
     else if (sqid_t'(sq_tail - sq_head) > sqid_t'(NSQ - DW)) td_why = 4'd10;
-    else td_why = 4'd11;                                                          // registers or checkpoints
+    else td_why = !xr_ok ? 4'd11 : !regs_ok ? 4'd12 : 4'd13;                      // scalar registers, vector registers, checkpoints
   end
   assign ev[5] = kill.valid; assign ev[6] = |viol_v || |lost_v; assign ev[7] = cf;
   assign ev[8] = ren_go; assign ev[9] = |dqv && !ren_go; assign ev[10] = !(|dqv);

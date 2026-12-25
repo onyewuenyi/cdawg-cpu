@@ -201,6 +201,16 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   170,846, string scan 303,663 to 300,600, interpreter 324,899 to 323,382, the others within 0.2%. Small core: interpreter 386,204
   to 365,539, strided loads 130,536 to 128,686. `+stats` now prints the share of committed instructions that never issued, moves
   included: 8.3% in CoreMark, 13.3% in sort.
+- **Dispatch buffers.** A renamed instruction that finds its scheduler full waits in a queue in front of it instead of stopping
+  rename: 32 entries each for integer, memory and vector, 16 for store data and floating point (small core 8, vector 16). The
+  queue has no wake-up logic. An instruction leaves in order, and its sources are looked up in the table of ready registers as it
+  does. fp32 prefill in blocks 80,912 to 62,438 cycles (small core 124,599 to 101,894), CoreMark 170,846 to 169,834; int8 decode and
+  strided loads 0.9% slower, the others within 0.3%. In CoreMark the slots lost to full schedulers fall from 17.9% to 7.4%, and most
+  of them come back as a lack of branch checkpoints (8.2% to 17.7%). That is where rename now waits, not what it waits for: 128
+  checkpoints made CoreMark 0.6% slower and strided loads 1.2% faster. Schedulers of 16 and 24 entries behind the buffers cost
+  CoreMark 4.9%, so a buffer does not replace the wake-up window, and the sizes stay. `+stats` now separates scalar registers,
+  vector registers and checkpoints. The combinational loop through `ren_go` that lint used to report is gone: a buffer's room
+  does not depend on the group being renamed.
 
 ## Two sizes from one source
 
@@ -327,7 +337,7 @@ fix could recover, not a forecast. Best first; none is started.
 - [ ] 256 vector registers instead of 128: fp16 prefill 14,863 to 8,715 cycles, under 2% elsewhere, and it costs area. Also sum vectors in any
       order where the standard allows it (`vfredusum`).
 - [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger ROB. Random and paged loads
-      lose 70% and 81% of slots to a full ROB. Large change. Strided loads lose 74% to registers and checkpoints; find out which first.
+      lose 70% and 81% of slots to a full ROB. Large change. Strided loads lose 73% to branch checkpoints, yet 128 of them gain only 1.2%: they are full because the oldest load waits.
 
 Needed to judge these:
 

@@ -15,6 +15,7 @@ module rename import ooo_pkg::*; (
   output xlen_t [NKC-1:0]    kc_d,
   input  logic               ren_go,           // it is dispatched
   output logic               regs_ok, ck_ok,   // enough free registers, and checkpoints
+  output logic               xr_ok,            // enough scalar ones
   output lqid_t              lq_tail,
   output sqid_t              sq_tail,
   // recovery
@@ -45,7 +46,8 @@ module rename import ooo_pkg::*; (
   function automatic preg_t map0(input int r); return r >= AVL ? preg_t'(64) : r >= 64 ? preg_t'(NPR + r - 64) : preg_t'(r); endfunction
   logic [8:0]     ck_vtype [NCK];
   assign ck_vt   = ck_vtype[brd_ck[CKL-1:0]];
-  assign regs_ok = (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(DW) && (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(DW);
+  assign xr_ok   = (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(DW);
+  assign regs_ok = (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(DW) && xr_ok;
   assign ck_ok   = ckid_t'(ck_tail - ck_head) <= ckid_t'(NCK - DW);
 
   function automatic logic isvr(input areg_t r); return r[6:5] == 2'b10; endfunction

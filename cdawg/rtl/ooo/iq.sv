@@ -9,6 +9,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   input  logic [NENQ-1:0][NSRC-1:0] enq_r,              // operands already available
   input  logic [NENQ-1:0][NP-1:0] enq_ports,
   output logic                    ready,                 // room for a full group
+  output logic [$clog2(N):0]      room,                  // free entries
   input  logic [NW-1:0]           wk_v,
   input  preg_t [NW-1:0]          wk_p,
   // a load about to look up the cache wakes its dependents early; if it then gives no data they are held back
@@ -56,6 +57,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
     for (int i = 0; i < N; i++) cnt += ($clog2(N)+1)'(v[i]);
   end
   assign ready = cnt <= ($clog2(N)+1)'(N - NENQ);
+  assign room  = ($clog2(N)+1)'(N) - cnt;
 
   always_ff @(posedge clk) begin
     logic [N-1:0] nv;
