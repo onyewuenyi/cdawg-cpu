@@ -11,10 +11,15 @@ package ooo_pkg;
   localparam int L2S    = 10;          // 512 KiB
   localparam int L2LAT  = 10;
 `endif
-`ifdef CDAWG_MIXED
-  localparam int NBIG   = 2;           // the first cores are of this size, the others small copies (make_small_copy.py)
+`ifdef CDAWG_THREE
+  localparam int NBIG   = 1;           // the first cores are of this size, the next NMID mid-size copies, the others small copies
+  localparam int NMID   = 1;           // (make_small_copy.py)
+`elsif CDAWG_MIXED
+  localparam int NBIG   = 2;
+  localparam int NMID   = 0;
 `else
   localparam int NBIG   = NC;          // all cores have the same size
+  localparam int NMID   = 0;
 `endif
   localparam int HTL    = NC > 1 ? $clog2(NC) : 1;
   // ---- machine width and window ----
@@ -29,7 +34,35 @@ package ooo_pkg;
   localparam int NFP    = 2;           // floating-point pipes
   localparam int NHEV   = 10;          // events the performance counters can count
   localparam int IBL    = 6;           // log2 instruction buffer entries
-  // Two sizes of the same core.  The pipes are the same; the width and everything that holds instructions differ.
+  // Three sizes of the same core.  The pipes are the same; the width and everything that holds instructions differ.
+`ifdef CDAWG_MID
+  localparam int DW     = 4;
+  localparam int CW     = 6;
+  localparam int RGL    = 6;
+  localparam int RLL    = 8;
+  localparam int PRL    = 8;
+  localparam int LQL    = 6;
+  localparam int SQL    = 6;
+  localparam int FTQL   = 6;
+  localparam int CKL    = 5;
+  localparam int QINT   = 16;
+  localparam int QMEM   = 20;
+  localparam int QSTD   = 20;
+  localparam int QFP    = 24;
+  localparam int QV     = 20;
+  localparam int DBI    = 16;
+  localparam int DBM    = 16;
+  localparam int DBS    = 8;
+  localparam int DBF    = 8;
+  localparam int DBV    = 16;
+  localparam int VPL    = 7;
+  localparam int TAGEI  = 9;
+  localparam int NDTLB  = 32;
+  localparam int NVFP   = 1;
+  localparam int NXL    = 10;
+  localparam int NDW    = 2;
+  localparam int MSL    = 5;
+`else
 `ifdef CDAWG_SMALL
   localparam int DW     = 3;           // decode / rename / dispatch width
   localparam int CW     = 4;           // commit width
@@ -84,6 +117,7 @@ package ooo_pkg;
   localparam int NDW    = 4;
   localparam int NXL    = 11;
   localparam int MSL    = 5;
+`endif
 `endif
   // Clock gating and operand isolation: off unless built with GATING=1.  A block can be switched by itself here.
 `ifdef CDAWG_GATING

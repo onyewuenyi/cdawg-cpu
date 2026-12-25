@@ -90,11 +90,20 @@ module cdawg_top import ooo_pkg::*; (
   end
 `ifdef CDAWG_MIXED
   localparam int CWS = ooo_pkg_s::CW;
-  for (genvar c = NBIG; c < NC; c++) begin : s
+  for (genvar c = NBIG + NMID; c < NC; c++) begin : s
     core_s core(`CORE_PORTS(CWS));
     assign tr_v[c][CW-1:CWS] = '0; assign tr_rdv[c][CW-1:CWS] = '0; assign tr_sync[c][CW-1:CWS] = '0; assign tr_vs[c][CW-1:CWS] = '0;
     assign tr_pc[c][CW-1:CWS] = '0; assign tr_wd[c][CW-1:CWS] = '0; assign tr_instr[c][CW-1:CWS] = '0; assign tr_rd[c][CW-1:CWS] = '0;
     assign tr_vsl[c][CW-1:CWS] = '0; assign tr_vsp[c][CW-1:CWS] = '0; assign tr_vsq[c][CW-1:CWS] = '0; assign tr_vsm[c][CW-1:CWS] = '0;
+  end
+`endif
+`ifdef CDAWG_THREE
+  localparam int CWM = ooo_pkg_m::CW;
+  for (genvar c = NBIG; c < NBIG + NMID; c++) begin : m
+    core_m core(`CORE_PORTS(CWM));
+    assign tr_v[c][CW-1:CWM] = '0; assign tr_rdv[c][CW-1:CWM] = '0; assign tr_sync[c][CW-1:CWM] = '0; assign tr_vs[c][CW-1:CWM] = '0;
+    assign tr_pc[c][CW-1:CWM] = '0; assign tr_wd[c][CW-1:CWM] = '0; assign tr_instr[c][CW-1:CWM] = '0; assign tr_rd[c][CW-1:CWM] = '0;
+    assign tr_vsl[c][CW-1:CWM] = '0; assign tr_vsp[c][CW-1:CWM] = '0; assign tr_vsq[c][CW-1:CWM] = '0; assign tr_vsm[c][CW-1:CWM] = '0;
   end
 `endif
 `undef CORE_PORTS

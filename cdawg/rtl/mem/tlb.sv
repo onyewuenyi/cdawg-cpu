@@ -17,6 +17,7 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
   output logic  [NP-1:0]     nc               // uncached page
 );
   tlbe_t               e [N];
+  if (N & (N - 1)) $fatal(1, "tlb: N must be a power of two");  // the write pointer and the read tree assume it
   logic [$clog2(N)-1:0] wp;
   always_comb
     for (int p = 0; p < NP; p++) begin

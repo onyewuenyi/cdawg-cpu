@@ -27,7 +27,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 64-entry load queue, 48-entry store queue | 128 and 64, already larger; kept | done |
 | Store-set prediction, zero-cycle forwarding | PC-indexed store distance with confidence, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
-| L2 up to 8 MB, ECC, shared by 4 coherent cores | 4 MB shared by 4 coherent cores (`CORES=4`, or big and small together with `TIER=mixed`), 512 KB with one core; no ECC | part |
+| L2 up to 8 MB, ECC, shared by 4 coherent cores | 4 MB shared by 4 coherent cores (`CORES=4`, or cores of two or three sizes together with `TIER=mixed` and `TIER=three`), 512 KB with one core; no ECC | part |
 | 32-entry I-TLB, 64-entry D-TLB, 2,048-entry L2 TLB | same sizes; 4 data page walks and 1 instruction walk at once; Sv39/48/57, Svnapot, Svinval | done |
 | Stride and stream prefetch | both | done |
 | Data-dependent prefetcher | - | todo |
@@ -184,7 +184,7 @@ resources and heterogeneous cores. Ranked by what was measured here:
 | Adaptive queue and miss limits | a larger window gained under 1% almost everywhere | wait; would save energy more than time |
 | Gather and scatter at speed | not measured | add a kernel first |
 | Energy per instruction | not measured | the counters below, still to build |
-| Core tiers, workload classification, CXL | needs more than one core | big and small cores run together (`TIER=mixed`); the classification and CXL are not started |
+| Core tiers, workload classification, CXL | needs more than one core | big and small cores run together (`TIER=mixed`), and big, mid-size and small ones (`TIER=three`); the classification and CXL are not started |
 | SMT | not measured | core tiers preferred |
 
 The agenda expects decode to be limited by memory bandwidth. On this core it is not, yet: with the first items done, fp32 decode
@@ -240,22 +240,48 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   and 73.5% of slots), and a trial with 256 of them in place of 128 took fp16 from 22,113 to 14,956 cycles and int8 decode from
   359,601 to 354,489.
 
-## Two sizes from one source
+## Three sizes from one source
 
-`rtl/common/ooo_pkg.sv` holds both. The small core has the same pipes with width 3 instead of 6, 32 groups in its ROB instead of 128, 256
-physical registers instead of 512, and schedulers, queues and predictor tables a quarter to a half the size.
+`rtl/common/ooo_pkg.sv` holds all three. The small core has the same pipes with width 3 instead of 6, 32 groups in its ROB instead of 128, 256
+physical registers instead of 512, and schedulers, queues and predictor tables a quarter to a half the size. The mid-size core
+(`TIER=mid`, 2026-12-25) is 4 wide and commits 6 a cycle: 64 groups in its ROB, 256 physical registers and 128 vector ones, load and
+store queues of 64 entries, 32 branch checkpoints, schedulers of 16 to 24 entries behind dispatch buffers of 8 to 16, two page walks
+at once, predictor tables half the big core's, and two taken branches a cycle as on the big one.
 
-| Cycles | Big | Small |
-|---|---|---|
-| CoreMark | 142,151 | 196,082 |
-| Sort | 188,817 | 209,304 |
-| Tree search | 152,159 | 154,120 |
-| Interpreter | 77,188 | 93,996 |
-| Sieve | 100,255 | 129,278 |
-| Matrix multiply | 36,125 | 65,424 |
-| String scan | 203,431 | 285,375 |
+| Cycles, timed part | Big | Mid | Small |
+|---|---|---|---|
+| CoreMark | 140,536 | 164,989 | 196,137 |
+| Sort | 189,006 | 195,001 | 209,322 |
+| Tree search | 152,153 | 159,850 | 154,126 |
+| Interpreter | 76,779 | 82,065 | 93,991 |
+| Sieve | 100,368 | 104,842 | 129,292 |
+| Matrix multiply | 31,847 | 48,057 | 60,370 |
+| String scan | 202,900 | 241,400 | 284,215 |
 
-Area, energy and clock speed have not been measured for either.
+Area, energy and clock speed have not been measured for any of them. All 15 programs on the three cores:
+[docs/baseline.md](docs/baseline.md).
+
+How the mid-size core got its sizes (whole programs, one size changed at a time):
+
+- **Data TLB, 32 entries.** The first draft had 48, and paged loads took 997,312 cycles with 8,199 flushes at commit: the fill
+  pointer and the read tree of `tlb` assume a power of two, so entries were lost without any error. `tlb` now stops the build for
+  such a size. With 64 entries paged loads take 212,601 cycles, and 32 give the same cycles as 64 in all 15 programs.
+- **Store queue, 64 entries, as on the big core.** With 32 the triad took 562,836 cycles, against 415,776 with 64 and 431,611
+  with 16; 16 cost CoreMark 2.2% and the sieve 1.4%. Why 32 is worse there than 16 is not understood.
+- **32 misses outstanding, as on the big core.** 16 made random loads 64% and strided loads 70% slower.
+- **Two page walks.** One made paged loads 62% slower (212,603 to 344,791).
+- **Two taken branches a cycle.** Without the second the interpreter is 5.0% slower (340,559 to 357,646).
+- **128 vector registers.** 64 made fp16 16.2% and fp32 prefill 8.2% slower; 256 made int8 decode 2.7% and fp16 2.3% faster.
+- **Not grown, though measured to help:** 64 branch checkpoints in place of 32 make strided loads 12.2%, random loads 4.8%, matrix
+  multiply 1.9% and CoreMark 0.7% faster, for about 29,000 more bits of rename maps (919 bits each, from the widths in the
+  source). All three cores have one checkpoint for 8 instructions of the window. Predictor tables of the big core's size make
+  string scan 9.6% faster (346,172 to 312,828) and double that storage. These are the first two to grow if the mid-size core is
+  to be faster.
+- **No help:** 512 physical registers, and schedulers of the big core's size for integer and memory work (CoreMark 0.1%).
+
+In tree search the mid-size core is slower than the small one (3.7% in the timed part), and in int8 decode 1.7% over the whole
+program. Larger schedulers, larger predictor tables and more checkpoints do not explain the first; in the second its load queue
+fills (43.6% of slots). Both are open.
 
 ## Four coherent cores
 
@@ -307,6 +333,24 @@ Work cut into equal parts takes as long as on four small cores, because the big 
 takes 57,154 cycles; 55,553 would be the mean speed of the two clusters. Memory-bound work does not care. Whether the mix saves area or
 energy is not known: neither has been measured.
 
+### Three sizes together
+
+`make TIER=three` builds one big core (hart 0), one mid-size (hart 1) and two small ones (2 and 3) with the same L2. The mid-size
+core is a second renamed copy (`core_m`, `ooo_pkg_m`), made by `make_small_copy.py --mid`. `make mp` runs the ordering, atomic and
+lock tests on it, with every load and store checked, and the regression does so with new seeds.
+
+| Work, cycles on four cores | One big, one mid, two small |
+|---|---|
+| Matrix multiply, a quarter for each core | 67,088 |
+| Matrix multiply, each free core takes the next row | 57,079 |
+| Triad over 6 MiB | 311,844 |
+| Private sums, one atomic each | 31,399 |
+| Atomics on one counter | 44,802 |
+| A lock and its data | 60,946 |
+
+Measured on 2026-12-25 with `run_scale.sh`; the table above it is older than that day's changes to the cores, so the two are not
+compared here. Linux has not been booted on this build.
+
 ## Still to verify
 
 - [x] Boot Linux on the CDAWG core. Linux 6.18.70 with OpenSBI 1.8.1 and a BusyBox shell boots, logs in and runs a command on both
@@ -329,6 +373,8 @@ energy is not known: neither has been measured.
       started together, one began on a small core and was moved to a big one, and the other ran on a big one (one run, 115 and 101 ms).
       The first run stopped on an SC that the checking model called wrong. The model was: it dropped the reservation on every trap, which
       MRET is not required to do, and OpenSBI's handler had interrupted the pair. `bench/mp.c` now tests that case by itself.
+- [ ] Linux on the three sizes together (`TIER=three`). It needs a device tree with three kinds of core; only `run_mp.sh` and
+      `run_scale.sh` have run on that build.
 - [ ] Run CVW's full `regression-wally`. It tests the stock Wally core, not CDAWG, and is needed because this branch changes
       `src/cvw.sv`, `src/ifu/bpred/` and `config/derivlist.txt`. The script calls `os.sched_getaffinity`, which macOS lacks.
 
@@ -368,6 +414,9 @@ fix could recover, not a forecast. Best first; none is started.
       strided loads lose 70%, 81% and 73% of slots to branch checkpoints, which are full because the oldest load waits. Large change.
       128 checkpoints gained strided loads only 1.2% (measured before the ROB was grouped, when the other two waited on the ROB).
 
+- [ ] Find out why a store queue of 32 entries is slower on the triad than one of 16 or 64 (mid-size core: 562,836 cycles against
+      431,611 and 415,776), and why the mid-size core trails the small one in tree search.
+
 Needed to judge these:
 
 - [ ] Estimate clock speed and area with open-source tools ([EDA.md](EDA.md)). Only work per cycle has been measured, and a gain there is a
@@ -384,6 +433,6 @@ Not planned, on the evidence above: 8-wide, a micro-op cache, value prediction, 
    fusion, two taken branches per cycle and the AI table's first items are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
-5. (Done: an L2 shared by 4 coherent cores, big and small ones together.) Next: a cache between L1D and L2, ECC, and Linux on four big cores.
+5. (Done: an L2 shared by 4 coherent cores, of two or three sizes together.) Next: a cache between L1D and L2, ECC, and Linux on four big cores.
 6. Stack-pointer tracking, data-dependent prefetcher with a constant-time switch.
 7. Matrix, once VME has stable text. Zicfilp and Zicfiss can go in at any point.

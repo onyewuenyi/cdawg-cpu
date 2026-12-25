@@ -3,8 +3,8 @@
 A superscalar, out-of-order RV64 core that lives beside CORE-V-Wally's 5-stage pipeline. Wally itself is
 unchanged except for an optional TAGE predictor (`BPRED_TYPE = BP_TAGE`, configurations `tage_rv64gc` and `tage_rv32gc`).
 
-CoreMark takes 142,151 cycles, against 482,759 on Wally's rv64gc running the same program. The table describes the default (big)
-core; [SPEC.md](SPEC.md) compares it with the 3-wide small one.
+CoreMark takes 140,536 cycles, against 482,759 on Wally's rv64gc running the same program. The table describes the default (big)
+core; [SPEC.md](SPEC.md) compares it with the 4-wide mid-size one and the 3-wide small one.
 
 **ISA today:** RV64IMAFDC (RV64GC), Zfh, Zfa, Zba, Zbb, Zbc, Zbs, Zcb, Zicond, Zicsr, Zicntr, Zihpm, Zifencei, Sstc,
 Zabha, Zawrs, Zimop, Zcmop, Zicbom, Zicboz, Zicbop,
@@ -30,7 +30,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, hardware page walker with 4 data walks and 1 instruction walk under way at once. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
 | L1D | 32 KiB 8-way, 32 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
-| Four cores (`CORES=4`) | of either size, or two of each (`TIER=mixed`), sharing a 4 MiB L2 with a directory that keeps their L1 data caches coherent; 8 streams for each core |
+| Four cores (`CORES=4`) | of the big or the small size, two of each (`TIER=mixed`), or one big, one mid-size and two small (`TIER=three`), sharing a 4 MiB L2 with a directory that keeps their L1 data caches coherent; 8 streams for each core |
 
 ## Use
 
@@ -41,8 +41,10 @@ Which file holds what: [docs/fub_map.md](docs/fub_map.md).
     source ../cdawg-env.sh
     make                         # build the simulator (Verilator)
     make TIER=small              # the 3-wide version, in build-small; run scripts take SIM=build-small/Vcdawg_top
+    make TIER=mid                # the 4-wide version, in build-mid
     make CORES=4 TIER=small      # four coherent small cores, in build-small-quad; THREADS=4 as well for long runs
     make TIER=mixed              # two big and two small ones, in build-mixed-quad
+    make TIER=three              # one big, one mid-size and two small ones, in build-three-quad
     make mp                      # their test; ./run_scale.sh measures how much faster four are
     make CHECK=1 B=build/check   # also checks, whenever the core is empty, that no register is lost or freed twice
     make lint | smoke | cycles | regress   # checks, quickest first; what each does and how long it takes: CLAUDE.md

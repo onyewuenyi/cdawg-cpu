@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
       if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += el(t.ev, k < 16 ? k : 16 * (NC - 1) + k, 1);       // of core 0 and the L2
       occ += q.size(); bus += cyc < busy; disp += t.td_n & 7; noiss += t.td_el & 15; td[t.td_why & 15] += DW - (t.td_n & 7); }
-      for (int h = 0; h < NC; h++) { Iss& iss = H[h].iss; const int CW_ = DW > 3 ? 8 : 4, z = h * CW_;
+      for (int h = 0; h < NC; h++) { Iss& iss = H[h].iss; const int CW_ = DW == 6 ? 8 : DW == 4 ? 6 : 4, z = h * CW_;
       if (!el(t.tr_v, h, CW_) && !el(t.tr_vs, h, CW_) && !el(t.tr_trap, h, 1)) { if (cyc - H[h].last > 20000 && h < harts && res < 0) { res = 3; why = "hart " + std::to_string(h) + ": no commit for 20000 cycles at cycle " + std::to_string(cyc) + ", inst " + std::to_string(H[h].inst); } continue; }
       for (int k = 0; k < CW_; k++) {
         if (el(t.tr_vs, z + k, 1) && check) {                  // a piece of a fast vector store reaches the model's memory in program order
