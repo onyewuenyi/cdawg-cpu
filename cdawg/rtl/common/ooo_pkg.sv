@@ -110,7 +110,7 @@ package ooo_pkg;
   localparam int DBS    = 16;
   localparam int DBF    = 16;
   localparam int DBV    = 32;
-  localparam int VPL    = 7;
+  localparam int VPL    = 8;           // 224 free for a window of 512: with 96, vector code filled them first
   localparam int TAGEI  = 10;
   localparam int NDTLB  = 64;
   localparam int NVFP   = 2;

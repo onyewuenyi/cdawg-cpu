@@ -158,7 +158,8 @@ The first items below were built from an earlier version of this table. What eac
 - **Vector sums out of order with other work, not at the head of the reorder buffer**: fp16 prefill 24,769 to 14,863, attention
   153,996 to 119,298, fp32 decode 131,384 to 114,777 (all x4). The elements are still added in order, as Sail does for both forms;
   the standard would let the unordered form go faster. Work waiting for a sum holds registers: with 256 vector registers instead
-  of 128, fp16 prefill would take 8,715 cycles, and nothing else here would change by more than 2%.
+  of 128, fp16 prefill would take 8,715 cycles, and nothing else here would change by more than 2%. (Built on 2026-12-25, see
+  "Ideas from Apple's cores": 7,711 cycles on that day's core.)
 - **Second floating-point pipe**: 21% on code written for it (four tokens at once: 65,866 to 51,833), nothing elsewhere, and attention is 2.5% slower with it. What
   compilers make of a simple dot product adds into one register group, and each step waits for the one before. Kept, on the strength of one kernel.
 - **int8 dot product**: 2.4 to 2.6 times faster than the best plain vector code.
@@ -239,6 +240,13 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   because the vector programs here do not wait for a pipe: in int8 decode and fp16 rename stops for a free vector register (68.5%
   and 73.5% of slots), and a trial with 256 of them in place of 128 took fp16 from 22,113 to 14,956 cycles and int8 decode from
   359,601 to 354,489.
+- **The measured bottleneck, grown: 256 vector registers on the big core.** With 128, of which 32 hold the architectural
+  registers, 96 were free for a window of 512 instructions, against 447 scalar ones. fp16 prefill 22,113 to 14,956 cycles (timed
+  part 14,874 to 7,722), int8 decode 359,601 to 354,489, fp32 prefill 62,438 to 62,382, the other twelve unchanged. In fp16 rename
+  still stops for a vector register in 49.2% of slots, and in int8 decode it now stops for a full vector scheduler (50.7%). Cost,
+  from the widths in the source: 16,384 bits of registers and 1,152 of free list; area is unavailable. The other two cores keep
+  theirs: 128 in place of 64 gave the small core 4.3% in fp16 and 6.3% in fp32 prefill and cost it 0.9% in int8 decode, and 256 in
+  place of 128 gave the mid-size core 2.7% and 2.3%.
 
 ## Three sizes from one source
 
@@ -408,8 +416,8 @@ fix could recover, not a forecast. Best first; none is started.
 - [ ] Resolve branches sooner: run the instructions a branch depends on first. Aimed at the interpreter.
 - [ ] Turn short forward branches into conditional instructions inside the core. Aimed at sort, whose data is random. Measure with care:
       letting the compiler use Zicond made string scan 6% slower and the interpreter 4% slower, and left sort unchanged.
-- [ ] 256 vector registers instead of 128: fp16 prefill 14,863 to 8,715 cycles, under 2% elsewhere, and it costs area. Also sum vectors in any
-      order where the standard allows it (`vfredusum`).
+- [x] 256 vector registers instead of 128 on the big core (2026-12-25, see "Ideas from Apple's cores").
+- [ ] Sum vectors in any order where the standard allows it (`vfredusum`).
 - [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger window. Random, paged and
       strided loads lose 70%, 81% and 73% of slots to branch checkpoints, which are full because the oldest load waits. Large change.
       128 checkpoints gained strided loads only 1.2% (measured before the ROB was grouped, when the other two waited on the ROB).
