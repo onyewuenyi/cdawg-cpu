@@ -1,5 +1,5 @@
 #!/bin/bash
-# The full check, about 20 minutes with 11 processes: every architecture test on the big core, selected suites on the mid-size and the
+# The full check, 20 to 50 minutes with 11 processes (52 on a busy machine): every architecture test on the big core, selected suites on the mid-size and the
 # small one, random programs on all three, four small cores together, two big and two small ones, one big, one mid-size and two small
 # ones, and the cycle counts.  usage: [SEED=n] [BIG=sim] [SMALL=sim] [MID=sim] [QUAD=sim] [MIXED=sim] [THREE=sim] run_regress.sh
 # Use a new SEED to test new random programs.  BIG and SMALL name other simulators, such as build-gated/Vcdawg_top.
