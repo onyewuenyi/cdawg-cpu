@@ -143,7 +143,7 @@ limits the program. Big core, cycles, measured again on 2026-12-25 after the cha
 |---|---|---|---|---|
 | Prefill, int8 | 438,375 | 206,937 | 55,257; 21,584 with dot product | with dot product, branch prediction: 39% of slots |
 | Prefill, fp16 | 108,031 | 32,764 | 7,711 | vector registers: rename stops for one in 49% of slots |
-| Prefill, fp32, four tokens at once | 243,736 | - | 33,301 | the two floating-point pipes: 8 pieces of multiply-add an iteration, 4 cycles |
+| Prefill, fp32, four tokens at once | 243,736 | - | 33,301 | by count, the two floating-point pipes: 8 pieces of multiply-add an iteration; a shorter chain did not move it |
 | Decode, int8, 768 KiB | 1,317,698 | 745,461 | 250,822; 128,974 with dot product | a full vector scheduler (63% of slots); memory bus 29% busy |
 | Decode, fp32, 768 KiB | 739,187 | 210,118 | 116,092 | a full vector scheduler (51%), load queue (16%); memory bus 32% busy |
 | Attention over KV cache | 498,915 | 150,111 | 116,527 | store-data scheduler (31%), vector scheduler (19%), load queue (15%) |
@@ -240,10 +240,11 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   small one, in the other twelve never. Cycle counts and the retired instructions are the same with gating on and off, and the
   vector and crypto architecture tests pass on the gated builds. The second copy of the instruction record that each pipe carried
   (four of 401 bits) is removed. Power itself is unavailable; the measurements and the review are in
-  [docs/pilot_report.md](docs/pilot_report.md). Apple's cores have four such pipes and this one keeps two. More were not built,
-  because the vector programs here do not wait for a pipe: in int8 decode and fp16 rename stops for a free vector register (68.5%
-  and 73.5% of slots), and a trial with 256 of them in place of 128 took fp16 from 22,113 to 14,956 cycles and int8 decode from
-  359,601 to 354,489.
+  [docs/pilot_report.md](docs/pilot_report.md). Apple's cores have four such pipes and this one keeps two. More were not built:
+  in int8 decode and fp16 rename stops for a free vector register (68.5% and 73.5% of slots), not for a pipe, and a trial with
+  256 of them in place of 128 took fp16 from 22,113 to 14,956 cycles and int8 decode from 359,601 to 354,489. One kernel would
+  use a third pipe: fp32 prefill with four sums issues 8 pieces of multiply-add an iteration and takes about 4 cycles for them.
+  That is a count, not a measurement of a third pipe, and the pipes are chosen by a 2-bit mask today.
 - **The measured bottleneck, grown: 256 vector registers on the big core.** With 128, of which 32 hold the architectural
   registers, 96 were free for a window of 512 instructions, against 447 scalar ones. fp16 prefill 22,113 to 14,956 cycles (timed
   part 14,874 to 7,722), int8 decode 359,601 to 354,489, fp32 prefill 62,438 to 62,382, the other twelve unchanged. In fp16 rename
@@ -263,8 +264,8 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   (0.6%), the other 25 runs identical. It costs about 490 registers a lane as modelled (20 lanes on the big core) and a second
   wake-up in the vector scheduler, so it is left out until it can pay. Why it does not yet: in the dot product a compiler makes
   (fp32 decode, 4.3 cycles an iteration) each `vle32.v` also waits 4 cycles for the one before it, because the loop runs
-  tail-undisturbed and a load merges into its old destination; and the fp32 prefill written with four sums is limited by the two
-  pipes, not by the chain. Both loops have to go for either to gain.
+  tail-undisturbed and a load merges into its old destination; and the fp32 prefill written with four sums did not move at all,
+  which fits two pipes that are already full. In the dot product both loops have to go for either to gain.
 
 ## Three sizes from one source
 
