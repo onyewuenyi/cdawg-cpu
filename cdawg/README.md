@@ -20,7 +20,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 |---|---|
 | Fetch | two 32-byte blocks of a page per cycle: consecutive ones, or a block and the target of the taken branch that ends it; 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
 | Prediction | 4 branches per 32-byte block: 4K-entry BTB, 6-table TAGE on a 200-bit path history, 2-table history-based indirect-jump predictor, 32-entry return stack |
-| Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery); register moves and zeroing are done here, without a scheduler entry |
+| Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery); register moves and zeroing are done here, without a scheduler entry, and so are constants (lui, auipc, li, the link of a jal, lui+addi), nops and direct jumps |
 | Window | 256-entry reorder buffer, 128 loads, 64 stores, 8-wide commit |
 | Schedulers | one queue per port: 24 entries for each of 5 integer ports, 32 for each of 3 memory ports; shared queues of 32 for store data and 48 for floating point; oldest ready first; dependents of a load are woken before its hit is confirmed |
 | Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads (a load does the add or shift-and-add before it itself, if they are renamed together), 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |

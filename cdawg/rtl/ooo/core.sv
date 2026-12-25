@@ -61,6 +61,7 @@ module core import ooo_pkg::*; import cvw::*; (
   output memw_t              mw,              // writes of the data cache
   output logic [2:0]         td_n,            // for the stall breakdown: instructions dispatched, and why slots were lost
   output logic [3:0]         td_why,
+  output logic [3:0]         td_el,           // committed instructions that never issued
   output logic [15:0]        ev
 );
   // ------------------------------------------------------------------ flush controls
@@ -131,6 +132,8 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [2*NPR-1:0] prdy;                  // register has its value; upper half: vector registers
   uop_t [DW-1:0]  ru;
   logic           regs_ok, ck_ok;
+  logic [DW-1:0]  rk;                      // constants, written to their registers at rename
+  logic [NKC-1:0] kc_v;  preg_t [NKC-1:0] kc_p;  xlen_t [NKC-1:0] kc_d;
   preg_t [NAR-1:0] amt;
   // reorder buffer: its CW oldest entries, the first of them being the instruction at the head
   robid_t         rob_head, rob_tail;
@@ -139,7 +142,7 @@ module core import ooo_pkg::*; import cvw::*; (
   rstat_t [CW-1:0] cr;
   logic [CW-1:0]  cv;                      // committing
   logic [3:0]     nc, nbr;
-  rename ren(.clk, .rst, .dqv, .dq, .rob_tail, .ru, .ren_go, .regs_ok, .ck_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
+  rename ren(.clk, .rst, .dqv, .dq, .rob_tail, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
              .rob_empty(rob_n == 0));
 
   logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy, iqv_rdy;
@@ -176,8 +179,8 @@ module core import ooo_pkg::*; import cvw::*; (
       for (int k = 0; k < NSRC; k++) begin
         er[i][k] = prdy[rs_t[i][k]];
         for (int w = 0; w < NW; w++) if (wk_v[w] && wk_p[w] == rs_t[i][k]) er[i][k] = 1;
-        // a register allocated earlier in this group cannot be ready
-        for (int j = 0; j < i; j++) if (dqv[j] && ru[j].rdv && !ru[j].mv && ru[j].pd == rs_t[i][k]) er[i][k] = 0;
+        // a register allocated earlier in this group cannot be ready, unless its value is written now
+        for (int j = 0; j < i; j++) if (dqv[j] && ru[j].rdv && !ru[j].mv && ru[j].pd == rs_t[i][k]) er[i][k] = rk[j];
       end
       ev_i[i] = ren_go && dqv[i] && ru[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV};
       ev_m[i] = ren_go && dqv[i] && ru[i].fu inside {FU_LD, FU_ST};
@@ -261,7 +264,7 @@ module core import ooo_pkg::*; import cvw::*; (
   preg_t [NRP-1:0] rp;
   xlen_t [NRP-1:0] rv;
   localparam int NBY = NALU + 1 + NFP + NVX;          // results that go straight to a reader; also the first write ports
-  localparam int NWP = NBY + 2 + (NLD+1) + 2;         // then dividers, loads, vl and the serial unit
+  localparam int NWP = NBY + 2 + (NLD+1) + NKC + 2;   // then dividers, loads, constants from rename, vl and the serial unit
   logic  [NBY-1:0] by_v;
   logic  [NWP-1:0] wp_v;  preg_t [NWP-1:0] wp_p;  xlen_t [NWP-1:0] wp_d;
   preg_t [CW+2:0]  ap;  xlen_t [CW+2:0] av;           // reads at the head: commit trace, operands of the serial unit, vl
@@ -281,6 +284,7 @@ module core import ooo_pkg::*; import cvw::*; (
     wp_v[NBY] = div_done && !div_kill && divu.rdv;      wp_p[NBY] = divu.pd;    wp_d[NBY] = div_y;
     wp_v[NBY+1] = fdiv_done && !fdiv_kill && fdivu.rdv; wp_p[NBY+1] = fdivu.pd; wp_d[NBY+1] = fdiv_y;
     for (int p = 0; p <= NLD; p++) begin wp_v[NBY+2+p] = wb_v[p] && wb_rdv[p]; wp_p[NBY+2+p] = wb_p[p]; wp_d[NBY+2+p] = wb_d[p]; end
+    for (int k = 0; k < NKC; k++) begin wp_v[NBY+3+NLD+k] = ren_go && kc_v[k]; wp_p[NBY+3+NLD+k] = kc_p[k]; wp_d[NBY+3+NLD+k] = kc_d[k]; end
     wp_v[NWP-2] = v_vlw; wp_p[NWP-2] = preg_t'(amt[AVL][PRL-1:0]); wp_d[NWP-2] = v_vld;
     wp_v[NWP-1] = y_wr;  wp_p[NWP-1] = hu.pd;                      wp_d[NWP-1] = y_d;
   end
@@ -578,7 +582,7 @@ module core import ooo_pkg::*; import cvw::*; (
   always_comb begin
     logic stop; logic [2:0] ncf;
     cv = '0; nc = 0; cm_ld = 0; cm_st = 0; nbr = 0; ncf = 0; trap = 0; trap_int = 0; cflush = 0; rw_v = 0; cflush_pc = '0; train = '0;
-    stop = cf; fp_fl = '0; fp_dirty = 0; ncl = 0; vtw = 0; vtd = '0; cvdirty = 0; tr_vs = '0; cs_i = '0;
+    stop = cf; fp_fl = '0; fp_dirty = 0; ncl = 0; td_el = 0; vtw = 0; vtd = '0; cvdirty = 0; tr_vs = '0; cs_i = '0;
     tr_v = '0; tr_rdv = '0; tr_pc = '0; tr_wd = '0; tr_instr = '0; tr_rd = '0; tr_sync = '0;
     if (irq_take) begin trap = 1; trap_int = 1; cflush = 1; cflush_pc = trap_vec; stop = 1; end
     for (int i = 0; i < CW; i++) begin
@@ -605,6 +609,7 @@ module core import ooo_pkg::*; import cvw::*; (
           if (c.isv && c.fu != FU_ST) cvdirty = 1;
           if (c.isv && c.fu == FU_ST) begin tr_vs[i] = 1; cs_i[i] = c.sq[SQL-1:0]; end
           if (c.fu == FU_LD) cm_ld = cm_ld + 1;
+          if (c.fu == FU_NONE && c.last) td_el = td_el + 1;
           if (c.fu == FU_ST) cm_st = cm_st + 1;
           if (c.fu == FU_BR) nbr = nbr + 1;
           if (c.fu == FU_BR || c.bt != BT_COND) begin
@@ -702,7 +707,7 @@ module core import ooo_pkg::*; import cvw::*; (
     end else begin
       for (int w = 0; w < NW; w++) if (wk_v[w]) prdy[wk_p[w]] <= 1;
 
-      if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && ru[i].rdv && !ru[i].mv) prdy[ru[i].pd] <= 0;
+      if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && ru[i].rdv && !ru[i].mv) prdy[ru[i].pd] <= rk[i];
       for (int i = 0; i < CW; i++) if (cv[i]) ftq_head <= cw[i].ftq;
 
       // the serial vector instruction in flight, if any

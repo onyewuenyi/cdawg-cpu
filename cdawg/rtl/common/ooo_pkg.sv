@@ -82,6 +82,7 @@ package ooo_pkg;
   localparam bit GATE_FP_ARITH = GATING_EN;    // fp_arith_pipe
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
   localparam int NMVL   = 5;           // log2 eliminated moves in flight
+  localparam int NKC    = 2;           // values known at rename that a group may write to their registers there
   localparam int NMSHR  = 1 << MSL;
   localparam int NROB   = 1 << ROBL;
   localparam int NPR    = 1 << PRL;

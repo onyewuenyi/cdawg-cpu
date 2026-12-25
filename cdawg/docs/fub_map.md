@@ -11,7 +11,7 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `decode_stage` | decodes a group, splits vector instructions into 128-bit operations |
 | | `decoder`, `vdec`, `rvcexp`, `fp_illegal` | scalar decode; vector decode; compressed instructions; legality of FP instructions. Use Wally's `decompress` and `fctrl` |
 | `ooo` | `core` | connects the clusters; pipeline registers, wake-up, vector bypass, serial unit, commit |
-| | `rename` | rename maps, free lists, branch checkpoints, move elimination |
+| | `rename` | rename maps, free lists, branch checkpoints; moves, constants and instructions without a result finish here |
 | | `rob` | reorder buffer |
 | | `iq`, `iq_split` | schedulers: one shared by several ports, or one per port |
 | | `int_regfile` | integer and floating-point registers, with bypass |

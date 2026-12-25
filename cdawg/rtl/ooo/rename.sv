@@ -1,4 +1,5 @@
-// rename.sv - register renaming: rename and committed maps, free lists, branch checkpoints, move elimination
+// rename.sv - register renaming: rename and committed maps, free lists, branch checkpoints; moves, constants and
+// instructions without a result are finished here
 // Every branch takes a checkpoint, so a misprediction recovers in one cycle.  Also hands out load and store queue entries,
 // which are recovered in the same way.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
@@ -8,6 +9,10 @@ module rename import ooo_pkg::*; (
   input  uop_t [DW-1:0]      dq,
   input  robid_t             rob_tail,
   output uop_t [DW-1:0]      ru,               // the same, renamed
+  output logic [DW-1:0]      rk,               // its value is known here and written at once
+  output logic [NKC-1:0]     kc_v,             // those values
+  output preg_t [NKC-1:0]    kc_p,
+  output xlen_t [NKC-1:0]    kc_d,
   input  logic               ren_go,           // it is dispatched
   output logic               regs_ok, ck_ok,   // enough free registers, and checkpoints
   output lqid_t              lq_tail,
@@ -47,6 +52,9 @@ module rename import ooo_pkg::*; (
   // Loads do the add before them: if the base comes from an add, addi or sh[123]add of the same group, the load takes that
   // instruction's operands and does not wait for it.  The add still executes.  When it overwrites its own operand, the load
   // holds the old register in the same way as a move does.
+  // Constants: lui, auipc, li and the link of a jal have a value that is known here, and so has an addi to one of those in the
+  // same group (lui+addi, auipc+addi).  Up to NKC a group are written to their new register at once and never issue.
+  // An integer operation without a destination (nop, a hint, a jump that fetch has followed) does not issue either.
   // Move elimination: the new name shares the old one's register.  sh_* lists the registers that may have several names; one of
   // those is not freed when a name is overwritten but marked, and a scan of the committed map then decides.  sm_* are the
   // eliminated moves in flight, which that map does not show yet.
@@ -61,7 +69,10 @@ module rename import ooo_pkg::*; (
   lqid_t          lqt_n, lqt_k [DW];
   sqid_t          sqt_n, sqt_k [DW];
   ckid_t          ckt_n;
+  xlen_t          kval [DW];
   always_comb begin
+    int nk;
+    nk = 0; rk = '0; kc_v = '0; kc_p = '0; kc_d = '0;
     rat_n = rat; flh_n = fl_head; lqt_n = lq_tail; sqt_n = sq_tail; ckt_n = ck_tail; vflh_n = vfl_head;
     smt_n = sm_tail; sh_nv = sh_v; sh_np = sh_p; sh_use = '0; sm_ns = '{default: '0};
     for (int i = 0; i < DW; i++) begin
@@ -71,7 +82,7 @@ module rename import ooo_pkg::*; (
       ru[i].ps4 = rat_n[dq[i].rs4]; ru[i].ps5 = rat_n[dq[i].rs5];
       ru[i].lq = lqt_n; ru[i].sq = sqt_n; ru[i].ck = ckt_n;
       ru[i].pd = '0; ru[i].pold = '0;
-      ru[i].mv = 0; ru[i].smr = 0; ru[i].ash = 0;
+      ru[i].mv = 0; ru[i].smr = 0; ru[i].ash = 0; kval[i] = '0;
       if (dqv[i] && dq[i].fu == FU_LD && !dq[i].isv) begin
         int j; logic h1, h5, hit, got; logic [SHL-1:0] s; preg_t p;
         j = -1; hit = 0; got = 0; s = '0;
@@ -109,11 +120,27 @@ module rename import ooo_pkg::*; (
           end
           if (ru[i].mv) begin ru[i].fu = FU_NONE; ru[i].pold = rat_n[dq[i].rd]; ru[i].pd = p; rat_n[dq[i].rd] = p; end
         end
+        if (dq[i].fu == FU_ALU && dq[i].rdv && !dq[i].isv && !ru[i].mv && nk < NKC) begin
+          int j; xlen_t im;
+          im = {{32{dq[i].imm[31]}}, dq[i].imm}; j = -1;
+          for (int k = 0; k < i; k++) if (dqv[k] && dq[k].rdv && dq[k].rd == dq[i].rs1) j = k;
+          if (dq[i].op == 6'(A_LINK)) begin rk[i] = 1; kval[i] = dq[i].pc + (dq[i].rvc ? 64'd2 : 64'd4); end
+          else if (dq[i].op == 6'(A_ADD) && dq[i].useimm) begin
+            if (dq[i].usepc) begin rk[i] = 1; kval[i] = dq[i].pc + im; end
+            else if (dq[i].rs1 == 0) begin rk[i] = 1; kval[i] = im; end
+            else if (j >= 0 && rk[j] && !dq[i].uw) begin
+              rk[i] = 1; kval[i] = kval[j] + im;
+              if (dq[i].w) kval[i] = {{32{kval[i][31]}}, kval[i][31:0]};
+            end
+          end
+        end
+        if (dq[i].fu == FU_ALU && !dq[i].rdv && !dq[i].isv) ru[i].fu = FU_NONE;
         if (dq[i].rdv && !ru[i].mv) begin
           ru[i].pold = rat_n[dq[i].rd];
           if (isvr(dq[i].rd)) begin ru[i].pd = {1'b1, PRL'(vfl[vflh_n[VPL-1:0]])}; vflh_n = vflh_n + 1; end
           else begin ru[i].pd = fl[flh_n[PRL-1:0]]; flh_n = flh_n + 1; end
           rat_n[dq[i].rd] = ru[i].pd;
+          if (rk[i]) begin ru[i].fu = FU_NONE; kc_v[nk] = 1; kc_p[nk] = ru[i].pd; kc_d[nk] = kval[i]; nk = nk + 1; end
         end
         if (dq[i].fu == FU_LD) lqt_n = lqt_n + 1;
         if (dq[i].fu == FU_ST) sqt_n = sqt_n + 1;

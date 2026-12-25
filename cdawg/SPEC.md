@@ -12,8 +12,8 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 384-entry fused ROB (1,536 only if every entry holds four instructions) | 256 entries, one instruction each | part |
 | 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, 1,024-entry indirect predictor | part |
 | 2K-op micro-op cache, loop streaming | - | todo |
-| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it | part |
-| Move and zero elimination, stack-pointer tracking | moves and zeroing, integer and FP | part |
+| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it; lui+addi and auipc+addi become one constant at rename, so a jalr or load after them does not wait | part |
+| Move and zero elimination, stack-pointer tracking | moves and zeroing, integer and FP; constants, nops and direct jumps also finish at rename | part |
 | 320 integer + 288 FP registers | 512, shared by both | part |
 | 6 ALU, 2 branch | 4 ALU, 2 of them branch | part |
 | Scalar F, D, Zfh, Zfa | 2 FMA pipes (4 cycles), 1 divide/square root | done |
@@ -188,6 +188,19 @@ resources and heterogeneous cores. Ranked by what was measured here:
 
 The agenda expects decode to be limited by memory bandwidth. On this core it is not, yet: with the first items done, fp32 decode
 keeps the bus only 32% busy. More would come from adding into several register groups, which is up to software.
+
+## Ideas from Apple's cores
+
+What is public about Apple's Firestorm and M4 cores was compared with this core on 2026-12-25. The ideas it lacked are built here one
+at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_cycles.txt)), big core unless it says otherwise.
+
+- **Finished at rename.** An integer instruction without a destination (a nop, a hint, a direct jump, which fetch has already
+  followed) no longer issues. Nor does one whose value rename knows: lui, auipc, li, the link of a jal, and an addi to one of those
+  in the same group, which makes one constant of lui+addi and of auipc+addi. Rename writes two such values a group to their
+  registers. The first instruction of a pair keeps its ROB entry and its register, so this is not full fusion. CoreMark 171,626 to
+  170,846, string scan 303,663 to 300,600, interpreter 324,899 to 323,382, the others within 0.2%. Small core: interpreter 386,204
+  to 365,539, strided loads 130,536 to 128,686. `+stats` now prints the share of committed instructions that never issued, moves
+  included: 8.3% in CoreMark, 13.3% in sort.
 
 ## Two sizes from one source
 

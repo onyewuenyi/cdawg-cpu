@@ -48,6 +48,7 @@ module cdawg_top import ooo_pkg::*; (
   output logic [NC-1:0][15:0] mw_bm,
   output logic [NC-1:0][2:0] td_n,
   output logic [NC-1:0][3:0] td_why,
+  output logic [NC-1:0][3:0] td_el,
   output logic [16*NC+1:0] ev                 // 16 of each core, then the two of the L2
 );
   logic [NC-1:0] i_v, i_rdy, ir_v, d_v, d_we, d_m, d_fl, d_inv, d_fdone, d_rdy, dr_v, dr_rdy;
@@ -82,7 +83,7 @@ module cdawg_top import ooo_pkg::*; (
     .st_v(st_v[c]), .st_addr(st_addr[c]), .st_data(st_data[c]), .st_size(st_size[c]), \
     .tr_satp(tr_satp[c]), .tr_vsatp(tr_vsatp[c]), .tr_hgatp(tr_hgatp[c]), .tr_prv(tr_prv[c]), .tr_dprv(tr_dprv[c]), .tr_virt(tr_virt[c]), .tr_dvirt(tr_dvirt[c]), .tr_dpmm(tr_dpmm[c]), \
     .tr_vs(tr_vs[c][(W)-1:0]), .tr_vsl(tr_vsl[c][(W)-1:0]), .tr_vsp(tr_vsp[c][(W)-1:0]), .tr_vsq(tr_vsq[c][(W)-1:0]), .tr_vsm(tr_vsm[c][(W)-1:0]), .tr_vst(tr_vst[c]), .tr_vsa(tr_vsa[c]), .tr_vsd(tr_vsd[c]), .tr_vss(tr_vss[c]), \
-    .mw(mw[c]), .td_n(td_n[c]), .td_why(td_why[c]), .ev(ev[16*c +: 16])
+    .mw(mw[c]), .td_n(td_n[c]), .td_why(td_why[c]), .td_el(td_el[c]), .ev(ev[16*c +: 16])
   memw_t [NC-1:0] mw;
   for (genvar c = 0; c < NBIG; c++) begin : g
     core core(`CORE_PORTS(CW));
