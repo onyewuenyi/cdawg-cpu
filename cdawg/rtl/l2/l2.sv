@@ -7,7 +7,7 @@
 // parked until it ends, so the lookup stage never waits for one, and answers to probes have a path of their own: no deadlock.
 // Probes and lines travel to a core through one queue, so a probe cannot overtake the line it asks for.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-module l2 import ooo_pkg::*; #(parameter int LAT = L2LAT, NM = NC == 1 ? 32 : 64, NP = 16) (
+module l2 import ooo_pkg::*; #(parameter int LAT = L2LAT, NM = NC == 1 ? 1 << MSL2 : 64, NP = 16) (
   input  logic                  clk, rst, nopf,
   // L1D to L2: a request (d_we = 0), or a line written back and the answer to a probe (d_we = 1), in order
   input  logic [NC-1:0]         d_v, d_we,
@@ -15,6 +15,7 @@ module l2 import ooo_pkg::*; #(parameter int LAT = L2LAT, NM = NC == 1 ? 32 : 64
   input  logic [NC-1:0]         d_fl, d_inv,    // request: write the line to memory if dirty; also drop it everywhere
   input  wbk_t [NC-1:0]         d_wk,
   input  logic [NC-1:0][57:0]   d_line,
+  input  logic [NC-1:0][1:0]    d_sp,           // request: how large a region is mapped as one (see same_span)
   input  logic [NC-1:0][511:0]  d_wd,
   input  logic [NC-1:0][5:0]    d_id,           // miss register, or the number of the probe answered
   output logic [NC-1:0]         d_fdone,        // the line has reached memory
@@ -78,8 +79,16 @@ module l2 import ooo_pkg::*; #(parameter int LAT = L2LAT, NM = NC == 1 ? 32 : 64
   pk_t           pk [NP];
   logic [NP-1:0] pko [NP];                      // pko[a][b]: b was there before a
 
-  // stream prefetchers, a set for each core
-  typedef struct packed {logic v, conf; logic [57:0] last, ptr;} st_t;
+  // stream prefetchers, a set for each core.  A stream is a core that asks for one line after another, more or less: its loads and its
+  // own prefetches come in any order.  The surer it is (c), the further ahead its lines are fetched; never past the end of the region
+  // that is mapped as one.
+  localparam int PD = 24 << (MSL2 - 5);            // most lines ahead: 12 at first, and 6 more for each line that follows
+  typedef struct packed {logic v; logic [2:0] c; logic [1:0] sp; logic [57:0] last, ptr;} st_t;
+  function automatic logic ahead(input st_t s);   // it has a line to ask for
+    logic [5:0] r;
+    r = 6'(s.c) * 6'd6 + 6'd6; if (r > 6'(PD)) r = 6'(PD);
+    return s.v && s.c != 0 && s.ptr <= s.last + 58'(r) && same_span(s.ptr, s.last, s.sp);
+  endfunction
   st_t        str [NC][8];
   logic [2:0] strr [NC];
   logic       pv;
@@ -89,7 +98,7 @@ module l2 import ooo_pkg::*; #(parameter int LAT = L2LAT, NM = NC == 1 ? 32 : 64
   always_comb begin
     pv = 0; pi = 0; pc = 0;
     for (int k = NC-1; k >= 0; k--)
-      for (int i = 0; i < 8; i++) if (!nopf && str[rot(k)][i].v && str[rot(k)][i].conf && str[rot(k)][i].ptr <= str[rot(k)][i].last + 58'd12) begin pv = 1; pi = 3'(i); pc = rot(k); end
+      for (int i = 7; i >= 0; i--) if (!nopf && ahead(str[rot(k)][i])) begin pv = 1; pi = 3'(i); pc = rot(k); end
   end
 
   // write-back queue to memory
@@ -216,18 +225,23 @@ module l2 import ooo_pkg::*; #(parameter int LAT = L2LAT, NM = NC == 1 ? 32 : 64
             // follow or start an ascending stream
             logic f;
             f = 0;
-            for (int i = 0; i < 8; i++)
-              if (!f && str[dc][i].v && d_line[dc] > str[dc][i].last && d_line[dc] <= str[dc][i].last + 58'd2) begin
-                f = 1; str[dc][i].last <= d_line[dc]; str[dc][i].conf <= 1;
-                if (!str[dc][i].conf || str[dc][i].ptr <= d_line[dc]) str[dc][i].ptr <= d_line[dc] + 1;
-              end else if (!f && str[dc][i].v && d_line[dc] == str[dc][i].last) f = 1;
-            if (!f) begin str[dc][strr[dc]] <= '{1'b1, 1'b0, d_line[dc], d_line[dc] + 58'd1}; strr[dc] <= strr[dc] + 1; end
+            for (int i = 0; i < 8; i++) begin
+              logic signed [57:0] g;
+              g = $signed(d_line[dc] - str[dc][i].last);
+              if (!f && str[dc][i].v && g >= -16 && g <= 4) begin
+                f = 1;
+                if (g > 0) begin
+                  str[dc][i].last <= d_line[dc]; str[dc][i].sp <= d_sp[dc]; if (!(&str[dc][i].c)) str[dc][i].c <= str[dc][i].c + 1;
+                  if (str[dc][i].c == 0 || str[dc][i].ptr <= d_line[dc]) str[dc][i].ptr <= d_line[dc] + 1;
+                end
+              end
+            end
+            if (!f) begin str[dc][strr[dc]] <= '{1'b1, 3'd0, d_sp[dc], d_line[dc], d_line[dc] + 58'd1}; strr[dc] <= strr[dc] + 1; end
           end
         end else if (iv && pfree > 2) s1 <= '{1'b1, SI, ic, 1'b0, 1'b0, 1'b0, i_line[ic], {4'b0, i_id[ic]}, 1'b0, ML'(0), 1'b0, PL'(0)};
-        else if (pv && !dv && !iv) begin
+        else if (pv && !dv && !iv && nfree > (ML+1)'(9)) begin                // it would be lost if it found no free register
           s1 <= '{1'b1, SP, pc, 1'b0, 1'b0, 1'b0, str[pc][pi].ptr, 6'b0, 1'b0, ML'(0), 1'b0, PL'(0)};
           str[pc][pi].ptr <= str[pc][pi].ptr + 1;
-          if (str[pc][pi].ptr[5:0] == 6'd63) str[pc][pi].v <= 0;         // stop at the page boundary
         end
       end
 

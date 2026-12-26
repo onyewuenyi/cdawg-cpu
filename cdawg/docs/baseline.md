@@ -1,6 +1,6 @@
 # Baseline
 
-What the checks compare with. Recorded 2026-12-22 for the first RTL with a coherent L2; the cycles are rewritten whenever a change is meant to move them, last on 2026-12-26 for the changes under "Wider, and what was built instead" in SPEC.md. Every figure here is measured in simulation
+What the checks compare with. Recorded 2026-12-22 for the first RTL with a coherent L2; the cycles are rewritten whenever a change is meant to move them, last on 2026-12-26 for the changes under "Wider after all" in SPEC.md. Every figure here is measured in simulation
 unless it is marked otherwise.
 
 | Check | Result | Compared by |
@@ -17,21 +17,22 @@ The memory model has a fixed latency of 100 cycles. Instruction counts differ sl
 
 | Program | Instructions (big) | Cycles, big | IPC, big | Cycles, mid | IPC, mid | Cycles, small | IPC, small |
 |---|---|---|---|---|---|---|---|
-| ai_decode | 255,469 | 208,199 | 1.23 | 219,861 | 1.16 | 265,621 | 0.96 |
-| ai_fp16 | 18,902 | 13,411 | 1.41 | 21,129 | 0.90 | 25,719 | 0.74 |
-| ai_fp32_blocked | 148,476 | 47,911 | 3.10 | 80,456 | 1.85 | 92,445 | 1.61 |
-| coremark | 477,427 | 165,545 | 2.88 | 194,897 | 2.45 | 232,036 | 2.06 |
-| interpreter | 393,111 | 90,026 | 4.37 | 101,829 | 3.86 | 134,044 | 2.93 |
-| matrix | 151,716 | 28,586 | 5.31 | 39,528 | 3.84 | 52,552 | 2.89 |
-| mem_chain | 409,749 | 2,250,743 | 0.18 | 2,244,402 | 0.18 | 2,275,656 | 0.18 |
-| mem_pages | 127,211 | 146,183 | 0.87 | 206,194 | 0.62 | 343,632 | 0.37 |
-| mem_random | 98,437 | 56,296 | 1.75 | 64,687 | 1.52 | 130,148 | 0.76 |
-| mem_stride | 65,686 | 56,671 | 1.16 | 58,437 | 1.12 | 113,007 | 0.58 |
-| mem_triad | 1,179,787 | 269,173 | 4.38 | 349,883 | 3.37 | 439,534 | 2.68 |
-| sieve | 316,878 | 94,678 | 3.35 | 103,710 | 3.06 | 129,817 | 2.44 |
-| sort | 291,145 | 199,676 | 1.46 | 210,459 | 1.38 | 225,666 | 1.29 |
-| string_scan | 545,267 | 270,454 | 2.02 | 346,172 | 1.58 | 384,979 | 1.42 |
-| tree_search | 207,008 | 241,078 | 0.86 | 251,481 | 0.82 | 247,358 | 0.84 |
+| ai_decode | 255,473 | 179,105 | 1.43 | 191,765 | 1.33 | 202,216 | 1.26 |
+| ai_fp16 | 18,902 | 13,157 | 1.44 | 21,088 | 0.90 | 23,674 | 0.80 |
+| ai_fp32_blocked | 148,476 | 47,289 | 3.14 | 79,981 | 1.86 | 80,991 | 1.83 |
+| coremark | 477,427 | 155,566 | 3.07 | 176,057 | 2.71 | 206,953 | 2.31 |
+| int_chains | 295,406 | 127,951 | 2.31 | 131,258 | 2.25 | 132,783 | 2.22 |
+| interpreter | 393,111 | 85,234 | 4.61 | 88,878 | 4.42 | 123,319 | 3.19 |
+| matrix | 151,716 | 27,552 | 5.51 | 29,534 | 5.14 | 40,106 | 3.78 |
+| mem_chain | 409,749 | 2,205,047 | 0.19 | 2,206,020 | 0.19 | 2,221,462 | 0.18 |
+| mem_pages | 127,211 | 143,396 | 0.89 | 197,347 | 0.64 | 315,224 | 0.40 |
+| mem_random | 98,437 | 45,812 | 2.15 | 63,285 | 1.56 | 120,299 | 0.82 |
+| mem_stride | 65,686 | 51,642 | 1.27 | 57,544 | 1.14 | 110,885 | 0.59 |
+| mem_triad | 1,179,787 | 180,834 | 6.52 | 223,736 | 5.27 | 295,568 | 3.99 |
+| sieve | 316,878 | 80,557 | 3.93 | 90,612 | 3.50 | 103,774 | 3.05 |
+| sort | 291,145 | 194,536 | 1.50 | 203,413 | 1.43 | 212,263 | 1.37 |
+| string_scan | 545,267 | 249,613 | 2.18 | 320,526 | 1.70 | 351,086 | 1.55 |
+| tree_search | 207,008 | 243,942 | 0.85 | 240,151 | 0.86 | 254,162 | 0.81 |
 
 CoreMark is `benchmarks/coremark`, two iterations; `mem_*` is `bench/mem.c`, `ai_*` is `bench/ai.c` in groups of up to four vector
 registers, and the rest is `bench/kernels.c`.

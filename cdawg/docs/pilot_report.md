@@ -120,10 +120,24 @@ were clocked for operations of two cycles.
 Cost: 8 clock gates and 384 AND gates on the crypto operands in each core, 2 flops of enable logic, no cycles (measured). Area, clock
 speed and power: unavailable.
 
+**Measured again on 2026-12-26,** after the big core became 8 wide and the small one 4 (SPEC.md, "Wider after all"): 96 of 96 gated runs
+identical to the ungated ones, over the 16 programs that the set has now. No enable was changed. The programs are shorter again, with as much
+work in the pipes, so the shares rise. In the big core the second vector pipe multiplies too and holds 512 more registers of results
+on their way to V4, so the vector pipes have 5,366 gated registers there, behind 9 gates, and still 4,854 behind 8 in the small core.
+
+| Program | Floating point, big (24,460) | small (14,676) | Vector pipes, big (5,366) | small (4,854) |
+|---|---|---|---|---|
+| ai_fp32_blocked | 30.0% | 29.2% | 78.9% | 41.1% |
+| ai_fp16 | 16.8% | 15.5% | 57.0% | 28.4% |
+| ai_decode | 11.1% | 16.4% | 60.7% | 49.6% |
+| matrix | 4.8% | 5.4% | 0.0% | 0.0% |
+| the other 12 | 0% | 0% | 0% | 0% |
+| mean of 16 | 3.9% | 4.2% | 12.3% | 7.5% |
+
 ## What to gate next
 
 The big core had 82,346 registers outside arrays of 16 or more entries when this was measured (from the source; synthesis will
-remove unused ones), before the floating-point pipes grew by 489 registers a copy. The
+remove unused ones), before the floating-point pipes grew by 489 registers a copy, and before the core became wider on 2026-12-26. The
 groups below are clocked every cycle today although a valid bit already says when they hold something. Mean and highest share are over
 the same 15 benchmarks, measured with counters in a scratch copy of the RTL. "Idle" is registers times the share of cycles without need.
 

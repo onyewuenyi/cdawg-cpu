@@ -50,7 +50,11 @@ module vdec import ooo_pkg::*; (
         if (!nill && i[31:30] != 2'b10) begin
           fast = 1; vto = nt[7:0]; b.fu = FU_ALU; b.op = 6'(A_VSET); n = u.rdv ? 4'd2 : 4'd1; b.rs4 = '0; b.rs5 = '0;
           b.useimm = i[31:30] == 2'b11 || (vs1 == 0 && vd != 0); b.imm = i[31:30] == 2'b11 ? 32'(vs1) : '1;
-          if (i[31:30] != 2'b11 && vs1 == 0 && vd == 0) b.rs1 = 7'(AVL);                   // keep vl
+          if (i[31:30] != 2'b11 && vs1 == 0 && vd == 0) begin                              // keep vl
+            b.rs1 = 7'(AVL);
+            // with as many elements in a group as before nothing is left to do: vl fits, and the type is known here
+            if (!vill && $signed(nt[2:0]) - $signed({1'b0, nt[5:3]}) == $signed(vt[2:0]) - $signed({1'b0, vt[5:3]})) begin b.fu = FU_NONE; b.rdv = 0; end
+          end
         end
       end else if (ok && unitf) begin
         fast = 1; n = whole ? 4'(nf) + 4'd1 : grp(mm); if (whole) b.rs5 = '0;
@@ -64,7 +68,7 @@ module vdec import ooo_pkg::*; (
         if (widen) begin h1 = 1; h2 = 2'(!w2); end
         if (shiftn) begin hd = 1; h1 = 1; end
         if (ext) h2 = xk;
-        if (mvnr) b.rs5 = '0;
+        if (mvnr) begin b.rs5 = '0; b.mv = 1; end
         if (merge && vm) b.rs2 = '0; else if (!vid && !mvsx) b.rs2 = 7'd64 + 7'(vs2);
         if (vv && !onesrc && !mun && !un0 && !mvnr) b.rs1 = 7'd64 + 7'(vs1);
         if (vc) begin b.rs1 = f6 >= 6'h2c ? 7'd64 + 7'(vs1) : '0; k2 = f6 == 6'h29; end

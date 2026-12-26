@@ -5,7 +5,7 @@ module ibuf import ooo_pkg::*; #(parameter int FH2 = 2*FH) (
   input  logic            push,
   input  fbe_t [FH2-1:0]  em,
   input  logic [FH2-1:0]  em_v,
-  input  logic [2:0]      ib_pop,
+  input  logic [DWL-1:0]  ib_pop,
   output fbe_t [DW-1:0]   ib_out,
   output logic [DW-1:0]   ib_v,
   output logic [IBL:0]    ibn                  // entries in use

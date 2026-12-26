@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
     if (!ok || (!boot && !load_elf(fn.c_str(), ram, e))) { printf("FAIL %s: cannot load\n", fn.c_str()); fails++; continue; }
     for (auto& h : H) { h.iss.reset(e.entry); h.iss.pend.clear(); h.iss.at.v = false; h.iss.bad.clear(); h.inst = h.last = 0; h.cmp = ~0ull; h.resync = false; if (NC > 1) h.iss.g = &smp; else h.iss.ram = ram; }
     if (NC > 1) { smp.mem = ram; smp.past.clear(); }
-    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[16] = {0}, disp = 0, noiss = 0, bus = 0, rds = 0, wrs = 0, occ = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
+    struct Rsp { u64 when; int id; u64 line; }; std::deque<Rsp> q; u64 ev[18] = {0}, td[16] = {0}, disp = 0, comm = 0, noiss = 0, bus = 0, rds = 0, wrs = 0, occ = 0, cyc0 = 0, cyc1 = 0, inst0 = 0, inst1 = 0; u32 win = 0;
     u64 mtime = 0, cyc = 0, inst = 0, busy = 0; u32 msip = 0; Plic plic; Uart uart; size_t seen = 0; int res = -1; string why;
     t.nopf = nopf; t.vund = vund; t.rst = 1; t.reset_pc = e.entry; t.meip = t.seip = 0; t.off = ((1u << NC) - 1) & ~((1u << harts) - 1); t.mr_v = 0; t.io_ack = 0; t.m_rdy = 1; t.mtip = t.msip = 0; t.mtime = 0;
     for (int i = 0; i < 4; i++) { t.clk = 0; t.eval(); t.clk = 1; t.eval(); }
@@ -171,11 +171,11 @@ int main(int argc, char** argv) {
         u64 d = el(t.st_data, h, 64);
         if (el(t.st_size, h, 2) == 3 && d >> 48 == 0x0101) putchar((int)(d & 255));
         else if (d & 1) { res = (d & 0xffffffff) == 1 ? 0 : 1; if (res) why = "tohost = " + std::to_string(d & 0xffffffff); } }
-      if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); noiss = 0; disp = bus = rds = wrs = occ = 0; cyc0 = cyc; inst0 = inst; win = 0; }
+      if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); noiss = 0; disp = comm = bus = rds = wrs = occ = 0; cyc0 = cyc; inst0 = inst; win = 0; }
       if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += el(t.ev, k < 16 ? k : 16 * (NC - 1) + k, 1);       // of core 0 and the L2
-      occ += q.size(); bus += cyc < busy; disp += t.td_n & 7; noiss += t.td_el & 15; td[t.td_why & 15] += DW - (t.td_n & 7); }
-      for (int h = 0; h < NC; h++) { Iss& iss = H[h].iss; const int CW_ = DW == 6 ? 8 : DW == 4 ? 6 : 4, z = h * CW_;
+      occ += q.size(); bus += cyc < busy; disp += t.td_n & 15; comm += t.td_c & 15; noiss += t.td_el & 15; td[t.td_why & 15] += DW - (t.td_n & 15); }
+      for (int h = 0; h < NC; h++) { Iss& iss = H[h].iss; const int CW_ = DW, z = h * CW_;          // all sizes commit as many as they decode
       if (!el(t.tr_v, h, CW_) && !el(t.tr_vs, h, CW_) && !el(t.tr_trap, h, 1)) { if (cyc - H[h].last > 20000 && h < harts && res < 0) { res = 3; why = "hart " + std::to_string(h) + ": no commit for 20000 cycles at cycle " + std::to_string(cyc) + ", inst " + std::to_string(H[h].inst); } continue; }
       for (int k = 0; k < CW_; k++) {
         if (el(t.tr_vs, z + k, 1) && check) {                  // a piece of a fast vector store reaches the model's memory in program order
@@ -216,15 +216,15 @@ int main(int argc, char** argv) {
     if (res) { fails++; printf("FAIL %s: %s\n", fn.c_str(), why.c_str()); } else printf("PASS %s cycles=%llu inst=%llu ipc=%.3f\n", fn.c_str(), cyc, inst, (double)inst / cyc);
     if (NC > 1 && harts > 1) { printf("  instructions of each core:"); for (auto& h : H) printf(" %llu", h.inst); printf("\n"); }
     if (stats) for (int k = 0; k < 18; k++) if (*EV[k]) printf("  %-18s %10llu\n", EV[k], ev[k]);
-    if (stats) {                             // where every dispatch slot went; the shares add up to 100%
+    if (stats) {                             // where every dispatch slot went; the shares add up to 100%.  A piece of a vector instruction takes a slot
       static const char* W[15] = {"", "squash recovery", "I-cache/I-TLB", "fetch bandwidth", "ROB groups", "integer scheduler", "memory scheduler",
         "store-data scheduler", "FP/vector scheduler", "load queue", "store queue", "scalar registers", "vector registers", "branch checkpoints", "ROB register log"};
-      u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = (double)DW * wc; printf("  -- dispatch slots, %% of %llu cycles x %d\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, DW, "committed", 100 * wi / n, "wrong path", 100 * (double)(s64)(disp - wi) / n);
+      u64 wc = cyc1 - cyc0, wi = inst1 - inst0; double n = (double)DW * wc; printf("  -- dispatch slots, %% of %llu cycles x %d\n  %-22s %6.1f\n  %-22s %6.1f\n", wc, DW, "committed", 100 * comm / n, "wrong path", 100 * (double)(s64)(disp - comm) / n);
       for (int k = 1; k < 15; k++) printf("  %-22s %6.1f\n", W[k], 100 * td[k] / n);
       printf("  -- finished at rename, never issued: %.1f%% of committed instructions\n", wi ? 100.0 * noiss / wi : 0.0);
       // What limits the program.  Retiring over 60% of the slots counts as busy; otherwise the largest loss decides, and a full
       // window or scheduler is explained by what the oldest instruction and the memory bus were doing.
-      auto P = [&](u64 x) { return 100.0 * x / wc; }; double front = 100 * (td[2] + td[3]) / n, spec = 100 * (td[1] + (double)(s64)(disp - wi)) / n, back = 0, ret = 100 * wi / n;
+      auto P = [&](u64 x) { return 100.0 * x / wc; }; double front = 100 * (td[2] + td[3]) / n, spec = 100 * (td[1] + (double)(s64)(disp - comm)) / n, back = 0, ret = 100 * comm / n;
       for (int k = 4; k < 15; k++) back += 100 * td[k] / n;
       double line = 64.0 * (rds + wrs) / wc, lat_ = rds ? (double)occ / rds : 0;
       printf("  -- memory: %.1f bytes/cycle, bus busy %.1f%%, %.1f reads in flight, %.0f cycles each; load at ROB head %.1f%%, page walk %.1f%%, serial vector %.1f%% of cycles\n",

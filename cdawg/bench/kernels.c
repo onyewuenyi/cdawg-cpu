@@ -45,12 +45,23 @@ static double a[N][N], b[N][N], c[N][N];
 static void init(void) { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) { a[i][j] = i + j; b[i][j] = i == j ? 2 : 0; } }
 static int run(void) { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) { double t = 0; for (int k = 0; k < N; k++) t += a[i][k] * b[k][j]; c[i][j] = t; } return 0; }
 static int check(void) { for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) if (c[i][j] != 2 * (i + j)) return 1; return 0; }
-#else
+#elif K == 5
 #define NAME "string scan"
 static char s[8192]; static u64 w, v;
 static void init(void) { for (int i = 0; i < 8191; i++) { u64 r = rnd() % 20; s[i] = r < 4 ? ' ' : r < 6 ? '\n' : 'a' + r; } }
 static int run(void) { int in = 0; for (int k = 0; k < 3; k++) for (char *p = s; *p; p++) { if (*p == ' ' || *p == '\n') in = 0; else { if (!in) w++; in = 1; if (*p == 'g' || *p == 'k' || *p == 'q') v++; } } return 0; }
 static int check(void) { return w == 0 || v == 0; }
+#else
+#define NAME "integer chains"             // each round waits for the sum of the one before, while its loads and counters could run far ahead
+#define N 4096
+static u8 s[N]; static u64 d[N], r[4];
+static void init(void) { for (int i = 0; i < N; i++) { s[i] = rnd(); d[i] = rnd(); } }
+static u64 mix(u64 h) { for (int i = 0; i < N; i++) h = h * 5 + (h >> 7); return h; }
+static u64 hash(const u8 *p) { u64 h = 7; for (int i = 0; i < N; i++) h = h * 31 + p[i]; return h; }
+static u64 adler(const u8 *p) { u32 a = 1, b = 0; for (int i = 0; i < N; i++) { a += p[i]; b += a; } return (u64)b << 32 | a; }
+static u64 carry(const u64 *p) { u64 m = 0, c = 0; for (int i = 0; i < N; i++) { u64 v = p[i] + c; c = (v >> 3) + (v & 7); m = v > m ? v : m; } return m + c; }
+static int run(void) { for (int k = 0; k < 2; k++) { r[0] = mix(r[0] + 1); r[1] += hash(s); r[2] = adler(s); r[3] += carry(d); __asm__ volatile("" : : : "memory"); } return 0; }
+static int check(void) { u32 a = 1, b = N; for (int i = 0; i < N; i++) { a += s[i]; b += (u32)(N - i) * s[i]; } return r[2] != ((u64)b << 32 | a); }
 #endif
 int main(void) {
   u64 t0, t1, i0, i1; init();

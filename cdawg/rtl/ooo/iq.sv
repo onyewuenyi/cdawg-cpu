@@ -20,7 +20,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   input  logic [NLD-1:0]          sp_v, sp_bad,          // sp_bad: the load woken for in the previous cycle has no data
   input  preg_t [NLD-1:0]         sp_p, sp_bp,
   input  logic [NP-1:0]           port_ok,
-  input  logic                    hold = 0,              // the unit that sums vector elements is full
+  input  logic                    hold = 0,              // the unit that sums vector elements is full, or the divider busy
   output logic [NP-1:0]           iss_v,
   output uop_t [NP-1:0]           iss
 );
@@ -87,7 +87,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
             if (free[i]) begin
               for (int k = 0; k < NS; k++) t[i][k] <= src(enq[e], k);
               q[i] <= enq[e]; r[i] <= enq_r[e][NS-1:0]; ports[i] <= enq_ports[e]; lt[i] <= enq_l[e];
-              hr[i] <= enq[e].fu == FU_V && enq[e].op == 6'(VO_FRED);
+              hr[i] <= enq[e].fu == FU_DIV || (enq[e].fu == FU_V && enq[e].op == 6'(VO_FRED));
               older[i] <= nv;
               for (int j = 0; j < N; j++) if (j != i) older[j][i] <= 0;
               nv[i] = 1; free[i] = 0;

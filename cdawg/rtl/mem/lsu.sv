@@ -93,6 +93,7 @@ module lsu import ooo_pkg::*; (
   input  logic               l2_fdone,
   input  logic [2:0]         ns_cbo,                // cache-block operation: 0 invalidate, 1 clean, 2 flush, 4 zero
   output logic [57:0]        l2_line,
+  output logic [1:0]         l2_sp,                 // the region around it that is mapped as one
   output logic [511:0]       l2_wd,
   output logic [5:0]         l2_id,
   input  logic               l2_rdy,
@@ -147,6 +148,7 @@ module lsu import ooo_pkg::*; (
   robid_t       lq_rob [NLQ];
   sqid_t        lq_sqt [NLQ], lq_src [NLQ], lq_wsq [NLQ];
   logic [MSL-1:0] lq_ms [NLQ];
+  logic [1:0]   lq_sp [NLQ];               // the region around it that is mapped as one (see same_span)
   logic         lq_wtd [NLQ];              // has waited for a store address
   logic         lq_wall [NLQ];             // waits for all older store addresses, not only for that of lq_wsq
   logic         lq_cov [NLQ];              // the awaited store covers the load, so its data is enough
@@ -159,6 +161,7 @@ module lsu import ooo_pkg::*; (
   logic         sq_vec [NSQ], sq_unc [NSQ];
   logic [15:0]  sq_bm [NSQ];               // bytes written; none for a vector store with no active element
   logic [57:0]  sq_line2 [NSQ];
+  logic [1:0]   sq_sp [NSQ];
   logic         sq_px [NSQ], sq_tw [NSQ];  // crosses a page; waits for a translation
   logic [2:0]   lq_wk [NLQ], sq_wk [NSQ];  // which page walk it waits for; 4: for any to be free
   robid_t       sq_rob [NSQ];
@@ -181,6 +184,7 @@ module lsu import ooo_pkg::*; (
   // miss registers
   logic         ms_v [NMSHR], ms_sent [NMSHR], ms_m [NMSHR];        // ms_m: to write the line
   logic [57:0]  ms_line [NMSHR];
+  logic [1:0]   ms_sp [NMSHR];
 
   // ---------------------------------------------------------------- L1 data cache
   // lookups: loads, page walker, atomic, committed store and its second line, both lines of a crossing load, prefetch
@@ -193,6 +197,7 @@ module lsu import ooo_pkg::*; (
   wbk_t                  wq_k;
   logic  [5:0]           wq_id;
   logic  [57:0]          wq_line, pfl;
+  logic  [1:0]           pfs;
   logic  [511:0]         wq_d;
   logic                  pf_v;
   look_t                 pf_l;
@@ -262,19 +267,6 @@ module lsu import ooo_pkg::*; (
   // A load that sleeps for the data of a store is sent as soon as that has been issued, and finds it when it gets there
   logic [NLQ-1:0]  lq_di;
   always_comb for (int i = 0; i < NLQ; i++) lq_di[i] = lq_st[i] == L_SQW && lq_cov[i] && sq_di[lq_wsq[i][SQL-1:0]];
-  logic [NLD-1:0]  rp_v;
-  lqid_t [NLD-1:0] rp_i;
-  always_comb begin
-    logic [$clog2(NLD+1)-1:0] n;
-    n = 0; rp_v = '0; rp_i = '0;
-    for (int k = 0; k < NLQ; k++) begin
-      lqid_t i;
-      i = lq_head + lqid_t'(k);
-      if (n < NLD && lq_v[i[LQL-1:0]] && (lq_st[i[LQL-1:0]] == L_RDY || lq_di[i[LQL-1:0]])) begin
-        rp_v[n[$clog2(NLD)-1:0]] = 1; rp_i[n[$clog2(NLD)-1:0]] = i; n = n + 1;
-      end
-    end
-  end
   // a load or store whose translation was missing tries again when its walk has ended
   function automatic logic walked(input logic [2:0] k); return k[2] ? !(&wks_v) : !(|(wks_v & NDW'(4'd1 << k[1:0]))); endfunction
   logic            srp_v;
@@ -283,32 +275,55 @@ module lsu import ooo_pkg::*; (
     srp_v = 0; srp_i = '0;
     for (int k = NSQ-1; k >= 0; k--) if (sq_tw[SQL'(sq_head + sqid_t'(k))] && walked(sq_wk[SQL'(sq_head + sqid_t'(k))])) begin srp_v = 1; srp_i = sq_head + sqid_t'(k); end
   end
-  assign ld_block = {srp_v, rp_v};
 
   // ---------------------------------------------------------------- pipeline
   typedef struct packed {
     logic v, rdv; logic [1:0] uns; logic rp, phys, vec, nul, bad;
-    lqid_t lq; robid_t rob; preg_t pd; sqid_t sqt; logic [2:0] size; xlen_t a, x; logic [31:0] imm; xlen_t pc;      // x: index, already shifted
+    lqid_t lq; robid_t rob; preg_t pd; sqid_t sqt; logic [2:0] size; xlen_t a, x; logic [31:0] imm; xlen_t pc; logic [2:0] vk;      // x: index, already shifted
   } lp_t;
-  lp_t [NLD-1:0] rr, ag, m1;
+  lp_t [NLD-1:0] rq, rr, ag, m1;              // rq: picked to run again
+  // A load that runs again has its address already, so it goes straight to the lookup if nothing else is about to enter that stage of
+  // its pipe.  One that keeps bytes of its old destination does not: that register is looked up a stage earlier.
+  logic [NLD-1:0]  rp_v, rp_d;                 // picked for this pipe; and goes straight on
+  lqid_t [NLD-1:0] rp_i;
+  always_comb begin
+    logic [NLD-1:0][$clog2(NLD)-1:0] o; int n;
+    // the oldest go to the pipes that are free in the next cycle, the others to those that are left
+    n = 0; o = '0;
+    for (int b = 0; b < 2; b++) for (int p = 0; p < NLD; p++) if (ag[p].v == 1'(b)) begin o[n] = $clog2(NLD)'(p); n = n + 1; end
+    n = 0; rp_v = '0; rp_i = '0;
+    for (int k = 0; k < NLQ; k++) begin
+      lqid_t i;
+      i = lq_head + lqid_t'(k);
+      if (n < NLD && lq_v[i[LQL-1:0]] && (lq_st[i[LQL-1:0]] == L_RDY || lq_di[i[LQL-1:0]])) begin rp_v[o[n]] = 1; rp_i[o[n]] = i; n = n + 1; end
+    end
+    for (int p = 0; p < NLD; p++)
+      rp_d[p] = rp_v[p] && !ag[p].v && !(lq_vec[rp_i[p][LQL-1:0]] && (lq_bm[rp_i[p][LQL-1:0]] | lq_fm[rp_i[p][LQL-1:0]]) != 16'hffff);
+  end
+  assign ld_block = {srp_v, rp_v & ~rp_d};
   typedef struct packed {logic v; sqid_t sq; robid_t rob; logic [2:0] size; xlen_t a; logic [31:0] imm; logic vec; logic [15:0] bm;} sp_t;
   sp_t srr, sag, sm1, sm2;
   logic sm2_px; xlen_t sm2_a2;
 
   function automatic logic dead(input robid_t r); return cf || (kill.valid && younger(r, kill.rob)); endfunction
-
-  always_ff @(posedge clk) begin
+  always_comb
     for (int p = 0; p < NLD; p++) begin
       logic [LQL-1:0] i;
       i = rp_i[p][LQL-1:0];
-      rr[p] <= '{rp_v[p] && !dead(lq_rob[i]) && !rst, lq_rdv[i], lq_uns[i], 1'b1, lq_phys[i], lq_vec[i], 1'b0, 1'b0, rp_i[p], lq_rob[i], lq_pd[i], lq_sqt[i],
-                 lq_size[i], lq_addr[i], 64'b0, 32'b0, lq_pc[i]};
+      rq[p] = '{rp_v[p] && !dead(lq_rob[i]) && !rst, lq_rdv[i], lq_uns[i], 1'b1, lq_phys[i], lq_vec[i], 1'b0, 1'b0, rp_i[p], lq_rob[i], lq_pd[i], lq_sqt[i],
+                lq_size[i], lq_addr[i], 64'b0, 32'b0, lq_pc[i], 3'b0};
+    end
+
+  always_ff @(posedge clk) begin
+    for (int p = 0; p < NLD; p++) begin
+      rr[p] <= rq[p]; rr[p].v <= rq[p].v && !rp_d[p];
       if (rl_v[p]) ag[p] <= '{!dead(rl[p].rob) && !rst, rl[p].rdv && !rl[p].isv, {rl[p].fbox, rl[p].muns}, 1'b0, 1'b0, rl[p].isv, rl[p].isv && rl_bm[p] == 0, rl[p].isv && rl_bad[p], rl[p].lq, rl[p].rob, rl[p].pd, rl[p].sq,
-                              rl[p].isv ? rl_sz[p] : 3'(rl[p].msize), rl_a[p], rl[p].isv ? 64'b0 : (rl[p].uw ? 64'(rl_x[p][31:0]) : rl_x[p]) << rl[p].ash, rl[p].imm, rl[p].pc};
+                              rl[p].isv ? rl_sz[p] : 3'(rl[p].msize), rl_a[p], rl[p].isv ? 64'b0 : (rl[p].uw ? 64'(rl_x[p][31:0]) : rl_x[p]) << rl[p].ash, rl[p].imm, rl[p].pc, rl[p].isv ? rl[p].vk : 3'b0};
       else begin ag[p] <= rr[p]; ag[p].v <= rr[p].v && !dead(rr[p].rob) && !rst; end
       m1[p] <= ag[p];
       m1[p].v <= ag[p].v && !dead(ag[p].rob) && !rst;
       m1[p].a <= pm(ag[p].a + ag[p].x + {{32{ag[p].imm[31]}}, ag[p].imm}, ctx);
+      if (rp_d[p]) m1[p] <= rq[p];
     end
     srr <= '{srp_v && !dead(sq_rob[srp_i[SQL-1:0]]) && !rst, srp_i, sq_rob[srp_i[SQL-1:0]], sq_size[srp_i[SQL-1:0]], sq_addr[srp_i[SQL-1:0]], 32'b0, sq_vec[srp_i[SQL-1:0]], sq_bm[srp_i[SQL-1:0]]};
     if (rs_v) sag <= '{!dead(rs.rob) && !rst, rs.sq, rs.rob, rs.isv ? rl_sz[NLD] : 3'(rs.msize), rs_a, rs.imm, rs.isv, rs.isv ? rl_bm[NLD] : 16'((17'd1 << (5'd1 << rs.msize)) - 17'd1)};
@@ -328,9 +343,9 @@ module lsu import ooo_pkg::*; (
   wire ns_isld = ns_op == S_LR || ns_op == S_VLD || ns_mgmt;
   logic  [TP-1:0]      t_en, t_hit, t_pf, t_nc;
   xlen_t [TP-1:0]      t_va, t_pa;
-  logic  [TP-1:0][1:0] t_acc;
+  logic  [TP-1:0][1:0] t_acc, t_sp;
   tlb #(.N(NDTLB), .NP(TP)) dtlb(.clk, .rst, .flush(tlb_flush), .flush_flt(cf), .fill_v(tlb_fill), .fill(tlb_e), .ctx({ns_ctx, {(TP-1){ctx}}}), .en(t_en), .va(t_va), .acc(t_acc),
-    .hit(t_hit), .pf(t_pf), .pa(t_pa), .nc(t_nc));
+    .hit(t_hit), .pf(t_pf), .pa(t_pa), .nc(t_nc), .span(t_sp));
   function automatic logic px(input xlen_t a, input logic [2:0] sz); return ({1'b0, a[11:0]} + (13'd1 << sz)) > 13'd4096; endfunction
   function automatic logic prot(input xlen_t a, input logic [1:0] acc);           // access fault
     return (!is_ram(a) && !is_dev(a)) || !pmp_ok(a, ctx.prv, acc, pmpcfg, pmpaddr);
@@ -660,7 +675,11 @@ module lsu import ooo_pkg::*; (
   // ---------------------------------------------------------------- stride prefetcher, trained by first-time loads
   logic [NLD-1:0] pt_v;
   always_comb for (int p = 0; p < NLD; p++) pt_v[p] = m1[p].v && !m1[p].rp && !m_tm[p] && !m_flt[p] && is_ram(m_pa[p]) && !m_unc[p];
-  stride_prefetch prefetch(.clk, .rst, .nopf, .v(pt_v), .pc(m_pc), .pa(m_pa), .pf_v, .pf_line(pfl));
+  logic [NLD-1:0][2:0] m_vk;
+  always_comb for (int p = 0; p < NLD; p++) m_vk[p] = m1[p].vk;
+  wire            pf_go = pf_v && (pf_l.hit || ma_got[NLD+4]);
+  stride_prefetch prefetch(.clk, .rst, .nopf, .v(pt_v), .miss(m_miss), .pc(m_pc), .pa(m_pa), .vk(m_vk), .span(t_sp[NLD-1:0]),
+    .pf_v, .pf_line(pfl), .pf_span(pfs), .pf_go, .pf_hit(pf_l.hit));
 
   // ---------------------------------------------------------------- requests to L2
   logic           ms_any;                    // a miss register is free
@@ -671,7 +690,42 @@ module lsu import ooo_pkg::*; (
     sendv = 0; sendi = '0;
     for (int m = NMSHR-1; m >= 0; m--) if (ms_v[m] && !ms_sent[m]) begin sendv = 1; sendi = MSL'(m); end
     l2_we = !wq_empty; l2_v = l2_we || l2_fl || sendv; l2_id = l2_we ? wq_id : 6'(sendi); l2_wk = wq_k; l2_m = !l2_we && !l2_fl && ms_m[sendi];
-    l2_line = l2_we ? wq_line : l2_fl ? ns_pa[63:6] : ms_line[sendi]; l2_wd = wq_d;
+    l2_line = l2_we ? wq_line : l2_fl ? ns_pa[63:6] : ms_line[sendi]; l2_wd = wq_d; l2_sp = ms_sp[sendi];
+  end
+  // miss allocation: loads, then the store buffer, an atomic, and prefetches, the last of them for a later store
+  logic [NLD+5:0]          ma_want, ma_got, ma_new, ma_m;      // it asks; it has a miss register; a new one; to write the line
+  logic [NLD+5:0][57:0]    ma_line;
+  logic [NLD+5:0][1:0]     ma_sp;
+  logic [NLD+5:0][MSL-1:0] ma_id;
+  always_comb begin
+    logic         mv [NMSHR];
+    logic [57:0]  ml [NMSHR];
+    logic [6:0]   nfree;
+    ma_want = '0; ma_got = '0; ma_new = '0; ma_m = '0; ma_line = '0; ma_sp = '0; ma_id = '0;
+    for (int m = 0; m < NMSHR; m++) begin mv[m] = ms_v[m]; ml[m] = ms_line[m]; end
+    for (int r = 0; r < NLD + 6; r++) begin
+      logic want; logic [57:0] ln; logic [1:0] sp;
+      want = 0; ln = '0; sp = 2'd0;
+      ma_m[r] = r == NLD || (r == NLD + 1 && ns_op != S_VLD) || (r == NLD + 3 && pw_we) || r == NLD + 5;
+      if (r < NLD) begin want = m1[r].v && m_miss[r] && !dead(m1[r].rob); ln = m_pa[r][63:6]; sp = m1[r].phys ? lq_sp[m1[r].lq[LQL-1:0]] : t_sp[r]; end
+      else if (r == NLD)     begin want = dr_pend && !dr_io && (!dr_l.wr || (dr_x && !dr_l2.wr)); ln = dr_l.wr ? dr_n2 : sq_addr[sh][63:6]; sp = sq_sp[sh]; end
+      else if (r == NLD + 1) begin want = ns_r && !ns_bad && !ns_mgmt && !ns_unc && sq_idle && !ns_ok && !(ns_op == S_SC && !ns_scok); ln = ns_pa[63:6]; sp = t_sp[2*NLD+2]; end
+      else if (r == NLD + 2) begin want = iost == IO_X && !(x_l.hit && x_l2.hit); ln = x_l.hit ? x_n2 : x_n1; end
+      else if (r == NLD + 3) begin want = pw_v && !(pw_we ? pw_l.wr : pw_l.hit); ln = pw_pa[63:6]; end
+      else begin
+        nfree = 0;
+        for (int m = 0; m < NMSHR; m++) nfree += 7'(!mv[m]);
+        if (r == NLD + 4) begin want = pf_v && nfree > 4 && !pf_l.hit && !(ns_v && ns_op == S_CBO); ln = pfl; sp = pfs; end
+        else begin want = wl_c && !wl_l.wr && nfree > 4 && !(ns_v && ns_op == S_CBO); ln = sq_addr[wl_e][63:6]; sp = sq_sp[wl_e]; end
+      end
+      ma_want[r] = want; ma_line[r] = ln; ma_sp[r] = sp;
+      if (want) begin
+        for (int m = 0; m < NMSHR; m++) if (mv[m] && ml[m] == ln) begin ma_got[r] = 1; ma_id[r] = MSL'(m); end
+        if (!ma_got[r]) for (int m = 0; m < NMSHR; m++) if (!ma_got[r] && !mv[m]) begin
+          ma_got[r] = 1; ma_new[r] = 1; ma_id[r] = MSL'(m); mv[m] = 1; ml[m] = ln;
+        end
+      end
+    end
   end
 
   always_ff @(posedge clk) begin
@@ -688,7 +742,7 @@ module lsu import ooo_pkg::*; (
           L_SQW: if (sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || lq_di[i]) lq_st[i] <= L_RDY;
           L_ADW: if (lq_wall[i] ? sqid_t'(lq_sqt[i] - sq_head) > sqid_t'(NSQ) || sqid_t'(lq_sqt[i] - sq_head) <= sqid_t'(sq_unk - sq_head)
                                 : sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || sq_av[lq_wsq[i][SQL-1:0]]) lq_st[i] <= L_RDY;
-          L_MSW: if (!ms_v[lq_ms[i]] || ms_line[lq_ms[i]] != lq_addr[i][63:6]) lq_st[i] <= L_RDY;
+          L_MSW: if (!ms_v[lq_ms[i]] || ms_line[lq_ms[i]] != lq_addr[i][63:6] || (fill_go && f_id == lq_ms[i])) lq_st[i] <= L_RDY;
           L_TLBW: if (walked(lq_wk[i])) lq_st[i] <= L_RDY;
           L_FULL: if (ms_any) lq_st[i] <= L_RDY;
           default: ;
@@ -709,7 +763,7 @@ module lsu import ooo_pkg::*; (
         if (m1[p].v && !dead(m1[p].rob)) begin
           logic [LQL-1:0] i;
           i = m1[p].lq[LQL-1:0];
-          lq_addr[i] <= m_tm[p] ? m1[p].a : m_pa[p]; lq_phys[i] <= !m_tm[p]; lq_unc[i] <= m_unc[p]; if (!m1[p].phys) lq_line2[i] <= m_line2[p];
+          lq_addr[i] <= m_tm[p] ? m1[p].a : m_pa[p]; lq_phys[i] <= !m_tm[p]; lq_unc[i] <= m_unc[p]; if (!m1[p].phys) begin lq_line2[i] <= m_line2[p]; lq_sp[i] <= t_sp[p]; end
           lq_wk[i] <= tw[p]; lq_st[i] <= m_st[p]; lq_fwd[i] <= m_fwd[p]; lq_src[i] <= m_src[p];
           lq_wsq[i] <= m_src[p]; lq_cov[i] <= m_cov[p]; lq_wall[i] <= m_wall[p];
           lq_wtd[i] <= m_st[p] == L_ADW;
@@ -724,6 +778,7 @@ module lsu import ooo_pkg::*; (
         logic [SQL-1:0] q;
         q = sm1.sq[SQL-1:0];
         sq_addr[q] <= s_tm ? sm1.a : s_pa; sq_size[q] <= sm1.size; sq_line2[q] <= s_line2; sq_px[q] <= s_px; sq_unc[q] <= t_nc[2*NLD] || s_pa < RAMBASE; sq_rob[q] <= sm1.rob; sq_vec[q] <= sm1.vec; sq_bm[q] <= sm1.bm;
+        sq_sp[q] <= t_sp[2*NLD];
         sq_av[q] <= s_ok; sq_tw[q] <= s_tm; sq_wk[q] <= tw[NLD];
       end
       if (cf) for (int i = 0; i < NSQ; i++) sq_tw[i] <= 0;
@@ -755,49 +810,23 @@ module lsu import ooo_pkg::*; (
       if (l2_v && l2_rdy && !l2_we && !l2_fl) ms_sent[sendi] <= 1;
       if (fill_go) ms_v[f_id] <= 0;
 
-      // ---- miss allocation: loads, then the store buffer, an atomic, and prefetches, the last of them for a later store
-      begin
-        logic         mv [NMSHR];
-        logic [57:0]  ml [NMSHR];
-        logic [5:0]   nfree;
-        logic         wl_got;
-        wl_got = 0;
-        for (int m = 0; m < NMSHR; m++) begin mv[m] = ms_v[m]; ml[m] = ms_line[m]; end
-        for (int r = 0; r < NLD + 6; r++) begin
-          logic want, got, wm; logic [57:0] ln; logic [MSL-1:0] id; look_t pl;
-          pl = pf_l;
-          want = 0; ln = '0; got = 0; id = '0; wm = r == NLD || (r == NLD + 1 && ns_op != S_VLD) || (r == NLD + 3 && pw_we) || r == NLD + 5;
-          if (r < NLD) begin want = m1[r].v && m_miss[r] && !dead(m1[r].rob); ln = m_pa[r][63:6]; end
-          else if (r == NLD)     begin want = dr_pend && !dr_io && (!dr_l.wr || (dr_x && !dr_l2.wr)); ln = dr_l.wr ? dr_n2 : sq_addr[sh][63:6]; end
-          else if (r == NLD + 1) begin want = ns_r && !ns_bad && !ns_mgmt && !ns_unc && sq_idle && !ns_ok && !(ns_op == S_SC && !ns_scok); ln = ns_pa[63:6]; end
-          else if (r == NLD + 2) begin want = iost == IO_X && !(x_l.hit && x_l2.hit); ln = x_l.hit ? x_n2 : x_n1; end
-          else if (r == NLD + 3) begin want = pw_v && !(pw_we ? pw_l.wr : pw_l.hit); ln = pw_pa[63:6]; end
-          else begin
-            nfree = 0;
-            for (int m = 0; m < NMSHR; m++) nfree += 6'(!mv[m]);
-            if (r == NLD + 4) begin want = pf_v && nfree > 4 && !pl.hit && !(ns_v && ns_op == S_CBO); ln = pfl; end
-            else begin want = wl_c && !wl_l.wr && nfree > 4 && !(ns_v && ns_op == S_CBO); ln = sq_addr[wl_e][63:6]; end
-          end
-          if (want) begin
-            for (int m = 0; m < NMSHR; m++) if (mv[m] && ml[m] == ln) begin got = 1; id = MSL'(m); if (wm) ms_m[m] <= 1; end
-            if (!got) for (int m = 0; m < NMSHR; m++) if (!got && !mv[m]) begin
-              got = 1; id = MSL'(m); mv[m] = 1; ml[m] = ln;
-              ms_v[m] <= 1; ms_line[m] <= ln; ms_sent[m] <= 0; ms_m[m] <= wm;
-              if (r <= NLD) ev_dmiss <= 1; else if (r >= NLD + 4) ev_pf <= 1;        // a store's early line counts as a prefetch
-            end
-            if (r == NLD + 5) wl_got = got;
-            if (r < NLD) begin
-              lq_ms[m1[r].lq[LQL-1:0]] <= id;
-              if (!got) lq_st[m1[r].lq[LQL-1:0]] <= L_FULL;
-              else if (fill_go && f_id == id) lq_st[m1[r].lq[LQL-1:0]] <= L_RDY;    // the line is arriving right now: look again
-            end
-          end
+      // ---- miss allocation
+      for (int r = 0; r < NLD + 6; r++) if (ma_want[r]) begin
+        if (ma_got[r] && ma_m[r]) ms_m[ma_id[r]] <= 1;
+        if (ma_new[r]) begin
+          ms_v[ma_id[r]] <= 1; ms_line[ma_id[r]] <= ma_line[r]; ms_sp[ma_id[r]] <= ma_sp[r]; ms_sent[ma_id[r]] <= 0; ms_m[ma_id[r]] <= ma_m[r];
+          if (r <= NLD) ev_dmiss <= 1; else if (r >= NLD + 4) ev_pf <= 1;          // a store's early line counts as a prefetch
         end
-        // the walk goes on once this store's line is here or on its way.  It starts again where stores remain when the oldest
-        // store has passed it or a recovery has taken its store away.
-        if (wl_d > wl_n) wl_i <= wl_d[SQL] ? sq_head : sq_tail;
-        else if (wl_skip || (wl_c && (wl_l.wr || wl_got))) wl_i <= wl_i + 1;
       end
+      for (int r = 0; r < NLD; r++) if (ma_want[r]) begin
+        lq_ms[m1[r].lq[LQL-1:0]] <= ma_id[r];
+        if (!ma_got[r]) lq_st[m1[r].lq[LQL-1:0]] <= L_FULL;
+        else if (fill_go && f_id == ma_id[r]) lq_st[m1[r].lq[LQL-1:0]] <= L_RDY;    // the line is arriving right now: look again
+      end
+      // the walk goes on once this store's line is here or on its way.  It starts again where stores remain when the oldest
+      // store has passed it or a recovery has taken its store away.
+      if (wl_d > wl_n) wl_i <= wl_d[SQL] ? sq_head : sq_tail;
+      else if (wl_skip || (wl_c && (wl_l.wr || ma_got[NLD+5]))) wl_i <= wl_i + 1;
     end
   end
 endmodule

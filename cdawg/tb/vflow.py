@@ -34,8 +34,25 @@ def g(m=None):
     n = 1 << max(0, t.m if m is None else m); return R.randrange(1 if n < 8 else 0, 32 // n) * n
 def dst(m=None):
     r = g(m); return r if r else 8
+def moves():                                                             # whole registers, which rename gives a second name
+    for _ in range(R.choice([1, 1, 2, 4])):
+        n = R.choice([1, 1, 2, 4, 8]); a, d = R.randrange(32 // n) * n, R.randrange(32 // n) * n; p(f" vmv{n}r.v v{d}, v{a}")
+        if R.random() < .4: p(f" vadd.vi v{R.choice([a, d]) // (1 << max(0, t.m)) * (1 << max(0, t.m)) or 8}, v{dst()}, {R.randrange(-16, 16)}")
+def chain():                                                             # integer sums that add to the one before
+    d, w = dst(), dst(t.m + 1) if t.e < 3 and t.m < 3 else 0
+    for _ in range(R.randrange(2, 6)):
+        mk = R.choice(["", "", ", v0.t"]); a, b = dst(), dst(); q = R.random()
+        if w and q < .4:
+            while w <= a < w + (2 << max(0, t.m)): a = dst()
+            while w <= b < w + (2 << max(0, t.m)): b = dst()
+            p(f" {R.choice(['vwmaccu.vv', 'vwmacc.vv', 'vwmaccsu.vv'])} v{w}, v{a}, v{b}{mk}")
+        elif q < .85: p(f" {R.choice(FA[:2] * 3 + FA[2:])}.vv v{d}, v{a}, v{b}{mk}")
+        else: p(f" vadd.vv v{d}, v{d}, v{b}{mk}")
 def one():
     global lab
+    k = R.random()
+    if k < .10: return moves()
+    if k < .15: return chain()
     k = R.random(); mk = R.choice(["", "", ", v0.t"]); d, a, b = dst(), dst(), dst()
     if k < .2: p(f" {R.choice(FI)}.vv v{d}, v{a}, v{b}{mk}") if R.random() < .6 else p(f" {R.choice(FI)}.vx v{d}, v{a}, {R.choice(['s4', 's5', 'a4'])}{mk}")
     elif k < .27: p(f" {R.choice(FM)}.vv v{d}, v{a}, v{b}{mk}") if R.random() < .5 else p(f" {R.choice(FA)}.vv v{d}, v{a}, v{b}{mk}")

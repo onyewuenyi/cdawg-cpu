@@ -5,7 +5,7 @@ module decode_stage import ooo_pkg::*; (
   input  logic [8:0]      vt_rec,              // {vill, vtype} to go on with after a flush
   input  fbe_t [DW-1:0]   ibo,
   input  logic [DW-1:0]   ibv,
-  output logic [2:0]      ibpop,
+  output logic [DWL-1:0]  ibpop,
   input  logic [1:0]      fs, vs,
   input  logic [2:0]      frm,
   input  logic [6:0]      vstart,
@@ -13,7 +13,8 @@ module decode_stage import ooo_pkg::*; (
   input  logic            vser,                // run the oldest vector instruction serially
   input  logic            ren_go,              // rename takes the group
   output logic [DW-1:0]   dqv,
-  output uop_t [DW-1:0]   dq
+  output uop_t [DW-1:0]   dq,
+  output need_t           need                 // what the group takes at most
 );
   uop_t [DW-1:0]  du;
   logic           dec_go;
@@ -45,10 +46,10 @@ module decode_stage import ooo_pkg::*; (
   uop_t [DW-1:0]  cu;
   logic [DW-1:0]  cuv;
   always_comb begin
-    logic [2:0] ci, ck; logic stop;
+    logic [DWL-1:0] ci; logic [2:0] ck; logic stop;
     ci = 0; ck = csub; stop = 0; cu = du; cuv = '0; dvt_n = dvt;
     for (int q = 0; q < DW; q++)
-      if (!stop && ci < 3'(DW) && ibv[ci]) begin
+      if (!stop && ci < DWL'(DW) && ibv[ci]) begin
         uop_t r;
         cuv[q] = 1;
         r = vf[ci] ? vb[ci] : du[ci];
@@ -69,13 +70,25 @@ module decode_stage import ooo_pkg::*; (
         if (r.last) begin ci = ci + 1; ck = 0; end else ck = ck + 1;
         if (r.fu == FU_SYS && sysop_t'(r.op[4:0]) == S_VEC) stop = 1;       // what follows waits for it at rename
       end
-    ibpop = dec_go ? ci : 3'd0; csub_n = ck;
+    ibpop = dec_go ? ci : '0; csub_n = ck;
   end
   always_ff @(posedge clk)
     if (rst) begin csub <= 0; dvt <= 9'h100; end
     else if (flush) begin csub <= 0; dvt <= vt_rec; end
     else if (dec_go) begin csub <= csub_n; dvt <= dvt_n; end
+  need_t          nd;
+  always_comb begin
+    logic [DWL:0] n;                           // that do not end a group of the reorder buffer
+    nd = '0; n = (DWL+1)'((1 << GSL) - 1);
+    for (int i = 0; i < DW; i++) if (cuv[i]) begin
+      if (ender(cu[i])) nd.gr += 1; else n += 1;
+      nd.br += DWL'(cu[i].fu == FU_BR); nd.ld += DWL'(cu[i].fu == FU_LD); nd.st += DWL'(cu[i].fu == FU_ST); nd.me += DWL'(cu[i].fu inside {FU_LD, FU_ST});
+      nd.in += DWL'(cu[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV}); nd.fp += DWL'(cu[i].fu inside {FU_FP, FU_FDIV}); nd.ve += DWL'(cu[i].fu == FU_V);
+      nd.xr += DWL'(cu[i].rdv && !isvr(cu[i].rd)); nd.vr += DWL'(cu[i].rdv && isvr(cu[i].rd));
+    end
+    nd.gr += DWL'(n >> GSL);
+  end
   always_ff @(posedge clk)
     if (rst || flush) dqv <= '0;
-    else if (dec_go) begin dqv <= cuv; dq <= cu; end
+    else if (dec_go) begin dqv <= cuv; dq <= cu; need <= nd; end
 endmodule

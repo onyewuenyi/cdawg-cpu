@@ -11,7 +11,8 @@ module dispatch_buf import ooo_pkg::*; #(parameter int N = 16, NP = 4, NW = 9, N
   input  uop_t [DW-1:0]           in,
   input  logic [DW-1:0][NSRC-1:0] in_r,                  // operands already available, as rename sees them
   input  logic [DW-1:0][NP-1:0]   in_ports,
-  output logic                    ready,                 // room for a full group
+  input  logic [DWL-1:0]          need,                  // as many of this kind as the group has, or more
+  output logic                    ready,                 // room for them
   input  logic [2*NPR-1:0]        prdy,                  // registers that have their value
   input  logic [NW-1:0]           wk_v,
   input  preg_t [NW-1:0]          wk_p,
@@ -26,7 +27,7 @@ module dispatch_buf import ooo_pkg::*; #(parameter int N = 16, NP = 4, NW = 9, N
   logic [NP-1:0] qp [N];
   logic [L-1:0]  head;
   logic [L:0]    cnt;
-  assign ready = cnt <= (L+1)'(N - DW);
+  assign ready = cnt <= (L+1)'(N) - (L+1)'(need);
   function automatic preg_t src(input uop_t u, input int k);
     case (k) 0: return u.ps1; 1: return u.ps2; 2: return u.ps3; 3: return u.ps4; default: return u.ps5; endcase
   endfunction
@@ -73,4 +74,5 @@ module dispatch_buf import ooo_pkg::*; #(parameter int N = 16, NP = 4, NW = 9, N
       for (int e = 0; e < DW; e++) if ((L+1)'(e) < nin) begin q[L'(head + keep[L-1:0] + L'(e))] <= pin[e]; qp[L'(head + keep[L-1:0] + L'(e))] <= pin_p[e]; end
       head <= head + nt[L-1:0]; cnt <= keep + nin - nt;
     end
+  need_room: assert property (@(posedge clk) disable iff (rst) nin <= (L+1)'(need));       // as decode counted
 endmodule

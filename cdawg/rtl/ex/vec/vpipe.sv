@@ -6,7 +6,7 @@
 // other does.  Nothing may read a stage whose valid bit is clear.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 
-module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX = 0, GATE = GATE_VPIPE) (   // MX: multiply, reductions, permutations, crypto
+module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MU = 0, MX = 0, GATE = GATE_VPIPE) (   // MU: multiply; MX: reductions, permutations, crypto
   input  logic         clk, rst,
   input  logic [2:0]   frm,
   // operand read
@@ -150,9 +150,10 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   typedef struct packed {vctl_t c; logic [7:0] vl; vreg_t d, m, r, mr; xlen_t xr;} s2_t;
   typedef struct packed {vctl_t c; logic [7:0] vl; vreg_t d, m;} s3_t;                      // what an operation of four cycles takes along
   typedef struct packed {s3_t s3, s4;} s34_t;
-  // control: kind of operation, element width, vl, what decides bnc (nw: a destination without an old value), four cycles
-  typedef struct packed {logic [5:0] op; logic [1:0] e; logic [7:0] vl; logic vc, mul, red, nw, all, lg;} k1_t;
-  typedef struct packed {logic isf, isc, red, lg;} k2_t;
+  // control: kind of operation, element width, vl, what decides bnc (nw: a destination without an old value), four cycles, an integer
+  // multiply-add whose sum is made in V2 (ms), and whether it subtracts (su)
+  typedef struct packed {logic [5:0] op; logic [1:0] e; logic [7:0] vl; logic vc, mul, red, nw, all, lg, ms, su;} k1_t;
+  typedef struct packed {logic isf, isc, red, lg, ms, su; logic [1:0] e;} k2_t;
   s1_t          n1, q1;
   s2_t          n2, q2;
   s34_t         n34, q34;
@@ -162,8 +163,8 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   vreg_t        dty, fy, vcy, f_m, r4;
   always_ff @(posedge clk) begin
     v1 <= v && !rst; v2 <= v1; v3 <= v2; v4 <= v3;
-    k1 <= '{u.op, we, vl, isvc, u.op == 6'(VO_MUL), red, u.vnold && u.rdv && u.pd[PRL], rc.all, vlong(u)};
-    k2 <= '{k1.op == 6'(VO_FP), k1.op == 6'(VO_VC), k1.red, k1.lg}; k3 <= k2; k4 <= k3;
+    k1 <= '{u.op, we, vl, isvc, u.op == 6'(VO_MUL), red, u.vnold && u.rdv && u.pd[PRL], rc.all, vlong(u), vlate(u) && u.op == 6'(VO_MUL), f6 == 6'h2f};
+    k2 <= '{k1.op == 6'(VO_FP), k1.op == 6'(VO_VC), k1.red, k1.lg, k1.ms, k1.su, k1.e}; k3 <= k2; k4 <= k3;
   end
   wire          l1 = v1 && k1.lg, l2 = v2 && k2.lg, l3 = v3 && k3.lg, l4 = v4 && k4.lg;      // an operation of four cycles is in V1 to V4
   always_comb begin
@@ -171,9 +172,9 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
     n1.f6 = i[31:26]; n1.vs1 = i[19:15]; n1.vk = u.vk; n1.vm = i[25];
     n1.c = rc; n1.aop = rop; n1.a = ra; n1.b = rb; n1.d = od; n1.m = v0; n1.im = immv; n1.vmx = vlmax;
     n1.pop = gath ? 3'(!vv) : slup ? 3'd2 : sldn ? 3'd3 : sl1u ? 3'd4 : 3'd5;
-    // multiply: products of vs1 and vs2, or of vs1 and vd
+    // multiply: products of vs1 and vs2, or of vs1 and vd; those are added to vs2 here, the others to vd in V2
     n1.hi = opm && f6 inside {6'h24, 6'h26, 6'h27}; n1.sa = f6 != 6'h24; n1.sb = f6 == 6'h27;
-    n1.sub = f6 inside {6'h2b, 6'h2f}; n1.add = f6 inside {6'h29, 6'h2d, [6'h3c:6'h3f]}; n1.mfrm = f6 inside {6'h29, 6'h2b};
+    n1.sub = f6 == 6'h2b; n1.add = f6 == 6'h29; n1.mfrm = f6 inside {6'h29, 6'h2b};
     n1.dot = dot4; if (dot4) begin n1.sa = f6[2] ^ f6[1]; n1.sb = f6[2]; end
     n1.xe = sew[1:0]; n1.xk = cpop ? 2'd1 : first ? 2'd2 : 2'd0; n1.xf = opf;
     for (int k = 0; k < 128; k++) begin      // mask logic
@@ -207,9 +208,13 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
       always_comb for (int k = 0; k < 16; k++) act[k] = (8'(q1.vk) << (4 - e)) + 8'(k) < vl1 && (q1.vm || m1_[7'((8'(q1.vk) << (4 - e)) + 8'(k))]);
       vperm #(.E(e)) pm(.en(isprm && e1_ == e), .op(pop1), .a(a1), .b(b1), .x(i1), .vlmax(vmx1), .vl(vl1), .ren(v1 && red1 && e1_ == e), .rop(q1.f6[2:0]),
         .act, .y(py[e]), .ry(ry[e]));
-      vmuls #(.E(e)) mu(.en(v1 && mul1 && e1_ == e), .hi(hi1), .sa(sa1), .sb(sb1), .sub(sub1), .add(add1), .a(mfrm1 ? d1 : a1), .b(b1), .c(mfrm1 ? a1 : d1), .y(my[e]));
     end else begin : nomx
-      assign py[e] = '0; assign ry[e] = '0; assign my[e] = '0;
+      assign py[e] = '0; assign ry[e] = '0;
+    end
+    if (MU) begin : mu
+      vmuls #(.E(e)) mu(.en(v1 && mul1 && e1_ == e), .hi(hi1), .sa(sa1), .sb(sb1), .sub(sub1), .add(add1), .a(mfrm1 ? d1 : a1), .b(b1), .c(a1), .y(my[e]));
+    end else begin : nomu
+      assign my[e] = '0;
     end
   end
 
@@ -257,21 +262,35 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   wire [7:0]    vl4 = q34.s4.vl;
   wire vreg_t   d4 = q34.s4.d, m4_ = q34.s4.m;
   wire          is_f4 = k4.isf, is_c4 = k4.isc;
-  if (MX) begin : cr
+  if (MU || MX) begin : lng
     // Results of multiply, reductions and the dot product on their way to V4: computed in V1 and only carried from there, so that
     // synthesis can move these registers into the logic.  One enable for all of them, so that it still can.
     typedef struct packed {vreg_t ry, my, r3, r4;} lr_t;
     lr_t ln, lr;
-    always_comb begin ln.ry = ry[e1_]; ln.my = dot1 ? dty : my[e1_]; ln.r3 = k2.red ? lr.ry : lr.my; ln.r4 = lr.r3; end
+    vreg_t sm;                               // V2: the product, added to the old destination, which may arrive only now
+    always_comb begin
+      sm = lr.my;
+      if (k2.ms) case (k2.e)
+        0: for (int k = 0; k < 16; k++) sm[8*k +: 8] = k2.su ? d2[8*k +: 8] - lr.my[8*k +: 8] : d2[8*k +: 8] + lr.my[8*k +: 8];
+        1: for (int k = 0; k < 8; k++) sm[16*k +: 16] = k2.su ? d2[16*k +: 16] - lr.my[16*k +: 16] : d2[16*k +: 16] + lr.my[16*k +: 16];
+        2: for (int k = 0; k < 4; k++) sm[32*k +: 32] = k2.su ? d2[32*k +: 32] - lr.my[32*k +: 32] : d2[32*k +: 32] + lr.my[32*k +: 32];
+        default: for (int k = 0; k < 2; k++) sm[64*k +: 64] = k2.su ? d2[64*k +: 64] - lr.my[64*k +: 64] : d2[64*k +: 64] + lr.my[64*k +: 64];
+      endcase
+    end
+    always_comb begin ln.ry = ry[e1_]; ln.my = dot1 ? dty : my[e1_]; ln.r3 = k2.red ? lr.ry : sm; ln.r4 = lr.r3; end
     gated_regs #(.T(lr_t), .GATE(GATE)) lr_regs(.clk, .en(l1 | l2 | l3), .d(ln), .q(lr));
     assign r4 = lr.r4;
-    vdot4 dt(.sa(sa1), .sb(sb1), .a(a1), .b(b1), .c(d1), .y(dty));
+  end else assign r4 = '0;
+  if (MU) begin : dt
+    vdot4 dt(.sa(sa1), .sb(sb1), .a(a1), .b(b1), .y(dty));
+  end else assign dty = '0;
+  if (MX) begin : cr
     logic [127:0] hi_;
     vreg_t        kd, ka, kb;                // its operands, held at zero unless this is a crypto operation
     operand_isolate #(.W(384), .EN(GATE)) vc_iso(.en(v1 && vc1), .d({d1, a1, b1}), .q({kd, ka, kb}));
     vcrypto #(.GATE(GATE), .YW(128)) vc(.clk, .en(v1 && vc1), .f6(q1.f6), .vs1f(q1.vs1), .w64(1'b0), .d(256'(kd)), .a(256'(ka)), .b(256'(kb)), .y({hi_, vcy}));
   end else begin : nocr
-    assign vcy = '0; assign dty = '0; assign r4 = '0;
+    assign vcy = '0;
   end
   if (FP) begin : fpg
     // the scalar instruction that does the same to one element, in the width the elements are computed in

@@ -8,6 +8,7 @@ module rename import ooo_pkg::*; (
   input  logic               clk, rst,
   input  logic [DW-1:0]      dqv,              // decoded group
   input  uop_t [DW-1:0]      dq,
+  input  need_t              need,             // what it takes at most
   input  robid_t [DW-1:0]    rid,              // their numbers in the reorder buffer
   output uop_t [DW-1:0]      ru,               // the same, renamed
   output logic [DW-1:0]      rk,               // its value is known here and written at once
@@ -17,6 +18,7 @@ module rename import ooo_pkg::*; (
   input  logic               ren_go,           // it is dispatched
   output logic               regs_ok, ck_ok,   // enough free registers, and checkpoints
   output logic               xr_ok,            // enough scalar ones
+  output logic               vn_ok,            // the serial vector unit may have this group: every vector register has one name
   output lqid_t              lq_tail,
   output sqid_t              sq_tail,
   // recovery
@@ -32,7 +34,10 @@ module rename import ooo_pkg::*; (
   input  logic [CW-1:0]      cv,
   input  uop_t [CW-1:0]      cw,
   output preg_t [NAR-1:0]    amt,              // committed map
-  input  logic               rob_empty
+  input  logic               rob_empty,
+  output logic               cp_v,             // copy a vector register: from the committed one of name cp_r to cp_d
+  output logic [4:0]         cp_r,
+  output logic [VPL-1:0]     cp_d
 );
   preg_t          rat [NAR];
   preg_t          ck_rat [NCK][NAR];
@@ -53,11 +58,10 @@ module rename import ooo_pkg::*; (
   function automatic preg_t map0(input int r); return r >= AVL ? preg_t'(64) : r >= 64 ? preg_t'(NPR + r - 64) : preg_t'(r); endfunction
   logic [8:0]     ck_vtype [NCK];
   assign ck_vt   = ck_vtype[brd_ck[CKL-1:0]];
-  assign xr_ok   = (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(DW);
-  assign regs_ok = (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(DW) && xr_ok;
-  assign ck_ok   = ckid_t'(ck_tail - ck_head) <= ckid_t'(NCK - DW);
+  assign xr_ok   = (PRL+1)'(fl_tail - fl_head) >= (PRL+1)'(need.xr);
+  assign regs_ok = (VPL+1)'(vfl_tail - vfl_head) >= (VPL+1)'(need.vr) && xr_ok;
+  assign ck_ok   = ckid_t'(ck_tail - ck_head) <= ckid_t'(NCK) - ckid_t'(need.br);
 
-  function automatic logic isvr(input areg_t r); return r[6:5] == 2'b10; endfunction
   // Loads do the add before them: if the base comes from an add, addi or sh[123]add of the same group, the load takes that
   // instruction's operands and does not wait for it.  The add still executes.  When it overwrites its own operand, the load
   // holds the old register in the same way as a move does.
@@ -67,6 +71,31 @@ module rename import ooo_pkg::*; (
   // Move elimination: the new name shares the old one's register.  sh_* lists the registers that may have several names; one of
   // those is not freed when a name is overwritten but marked, and a scan of the committed map then decides.  sm_* are the
   // eliminated moves in flight, which that map does not show yet.
+  // Vector moves (vmv1r.v to vmv8r.v) need no such list.  When the last committed name of a register is overwritten, nothing in
+  // flight can name it either: a move that did would have read a name that is still there.  So each register that a commit
+  // overwrites (vq_*) is compared with the 32 committed names a cycle later, and is free if none has it.  Without moves (vsh = 0)
+  // it is free at once.
+  // The serial vector unit writes registers in place, so there each must have one name.  An instruction for it waits here until the
+  // window is empty, while every name that a move gave (vmd) gets a register and a copy of its own.
+  logic               vsg, vsh, vun;           // such an instruction is in this group; registers may have several names; undo that
+  logic [31:0]        vmd;
+  logic [CW-1:0]      vq_v, vq_f;
+  logic [VPL-1:0]     vq_p [CW];
+  always_comb begin
+    vsg = 0;
+    for (int i = 0; i < DW; i++) if (dqv[i] && isser(dq[i])) vsg = 1;
+    for (int i = 0; i < CW; i++) begin
+      vq_f[i] = vq_v[i];
+      for (int r = 0; r < 32; r++) if (amt[64+r][VPL-1:0] == vq_p[i]) vq_f[i] = 0;
+      for (int j = 0; j < i; j++) if (vq_v[j] && vq_p[j] == vq_p[i]) vq_f[i] = 0;
+    end
+    cp_r = '0;
+    for (int r = 31; r >= 0; r--) if (vmd[r]) cp_r = 5'(r);
+  end
+  assign vn_ok = !(vsg && vsh);
+  assign vun   = vsg && vsh && rob_empty && !cf && !kill.valid && !(|vq_v);
+  assign cp_v  = vun && |vmd;
+  assign cp_d  = vfl[vfl_head[VPL-1:0]];
   localparam int SHL = $clog2(NSH);
   logic [NSH-1:0]     sh_v, sh_pend, sh_nv, sh_ref, sh_use;
   preg_t              sh_p [NSH], sh_np [NSH];
@@ -117,7 +146,9 @@ module rename import ooo_pkg::*; (
         end
       end
       if (dqv[i]) begin
-        if (dq[i].mv) begin
+        if (dq[i].mv && dq[i].isv) begin
+          if (!vsg) begin ru[i].mv = 1; ru[i].fu = FU_NONE; ru[i].pold = rat_n[dq[i].rd]; ru[i].pd = ru[i].ps2; rat_n[dq[i].rd] = ru[i].ps2; end
+        end else if (dq[i].mv) begin
           preg_t p; logic hit, got; logic [SHL-1:0] s;
           p = rat_n[dq[i].rs1]; hit = 0; got = 0; s = '0;
           for (int k = 0; k < NSH; k++) if (!sh_nv[k]) begin got = 1; s = SHL'(k); end
@@ -178,7 +209,7 @@ module rename import ooo_pkg::*; (
       for (int i = 0; i < NAR; i++) begin rat[i] <= map0(i); amt[i] <= map0(i); end
       for (int i = 0; i < NPR; i++) fl[i] <= preg_t'((i + 65) % NPR);
       for (int i = 0; i < NVPR; i++) vfl[i] <= VPL'(i + 32);
-      vfl_head <= 0; vfl_chead <= 0; vfl_tail <= (VPL+1)'(NVF);
+      vfl_head <= 0; vfl_chead <= 0; vfl_tail <= (VPL+1)'(NVF); vq_v <= '0; vmd <= '0; vsh <= 0;
       sh_v <= '0; sh_pend <= '0; sm_head <= 0; sm_tail <= 0; sh_scan <= 0;
       fl_head <= 0; fl_chead <= 0; fl_tail <= (PRL+1)'(NFL);
       ck_head <= 0; ck_tail <= 0; lq_tail <= 0; sq_tail <= 0;
@@ -204,7 +235,10 @@ module rename import ooo_pkg::*; (
         if (cw[i].smr) smh = smh + 1;
         if (cw[i].rdv) begin
           amt[cw[i].rd] <= cw[i].pd;
-          if (cw[i].pold[PRL]) begin vfl[vft[VPL-1:0]] <= cw[i].pold[VPL-1:0]; vft = vft + 1; vfc = vfc + 1; end
+          if (cw[i].pold[PRL]) begin
+            vmd[cw[i].rd[4:0]] <= cw[i].mv; if (!cw[i].mv) vfc = vfc + 1;
+            if (!vsh) begin vfl[vft[VPL-1:0]] <= cw[i].pold[VPL-1:0]; vft = vft + 1; end
+          end
           else begin
             logic sh;
             sh = cw[i].pold == 0;
@@ -213,6 +247,10 @@ module rename import ooo_pkg::*; (
             if (!cw[i].mv) fc = fc + 1;
           end
         end
+      end
+      for (int i = 0; i < CW; i++) begin
+        vq_v[i] <= vsh && cv[i] && cw[i].rdv && cw[i].pold[PRL]; vq_p[i] <= cw[i].pold[VPL-1:0];
+        if (vq_f[i]) begin vfl[vft[VPL-1:0]] <= vq_p[i]; vft = vft + 1; end
       end
       // one shared register is looked up in the committed map per cycle
       sh_scan <= sh_scan + 1; sm_head <= smh;
@@ -227,6 +265,14 @@ module rename import ooo_pkg::*; (
       // not while a branch recovers: the checkpoints after its own are about to be dropped, and some of them have executed
       if (!cf && !kill.valid) ck_head <= ckh_n;
 
+      // a vector register of its own for each name that has shared one; with nothing in flight both maps are the same
+      if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && dq[i].isv && ru[i].mv) vsh <= 1;
+      if (cp_v) begin
+        rat[7'd64 + 7'(cp_r)] <= {1'b1, PRL'(cp_d)}; amt[7'd64 + 7'(cp_r)] <= {1'b1, PRL'(cp_d)}; vmd[cp_r] <= 0;
+        vfl_head <= vfl_head + 1; vfl_chead <= vfl_chead + 1;
+        vq_v[0] <= 1; vq_p[0] <= amt[7'd64 + 7'(cp_r)][VPL-1:0];
+      end else if (rob_empty && !ren_go && !(|vmd) && !(|vq_v)) vsh <= 0;
+
       // recovery
       if (cf) begin
         for (int i = 0; i < NAR; i++) rat[i] <= amt[i];
@@ -239,8 +285,8 @@ module rename import ooo_pkg::*; (
 
 `ifdef CDAWG_CHECK
   // with nothing in flight, every scalar register but 0 is free or named by the map, not both, and free only once
-  // (a shared one may also be waiting for its scan)
-  int chk_n = 0, chk_mv = 0; logic chk_said = 0;
+  // (a shared one may also be waiting for its scan); vector registers the same, and one name each when the serial unit starts
+  int chk_n = 0, chk_mv = 0, chk_vn = 0, chk_vm = 0; logic chk_said = 0, chk_vs = 0;
   always_ff @(posedge clk) if (!rst) begin
     for (int i = 0; i < CW; i++) if (cv[i] && cw[i].mv) chk_mv = chk_mv + 1;
     if (rob_empty && !cf && fl_head == fl_chead) begin
@@ -253,6 +299,20 @@ module rename import ooo_pkg::*; (
       if (bad || (f & m) != 0 || (f | m) != '1) begin
         $display("FAIL register check at %0d: twice free %b, free and mapped %x, lost %x", chk_n, bad, f & m, ~(f | m)); $finish; end
     end
+    for (int i = 0; i < CW; i++) if (cv[i] && cw[i].mv && cw[i].isv) chk_vm = chk_vm + 1;
+    if (rob_empty && !cf && vfl_head == vfl_chead && !(|vq_v)) begin
+      logic [NVPR-1:0] f, m; logic bad, two;
+      f = '0; m = '0; bad = 0; two = 0; chk_vn = chk_vn + 1;
+      if (chk_vm >= 1000 && !chk_vs) begin chk_vs = 1; $display("vector register check: passed %0d times, over %0d eliminated moves", chk_vn, chk_vm); end
+      for (logic [VPL:0] k = vfl_head; k != vfl_tail; k++) begin if (f[vfl[k[VPL-1:0]]]) bad = 1; f[vfl[k[VPL-1:0]]] = 1; end
+      for (int r = 0; r < 32; r++) begin if (m[amt[64+r][VPL-1:0]]) two = 1; m[amt[64+r][VPL-1:0]] = 1; end
+      if (bad || (f & m) != 0 || (f | m) != '1 || (two && !vsh)) begin
+        $display("FAIL vector register check at %0d: twice free %b, free and mapped %x, lost %x, two names %b", chk_vn, bad, f & m, ~(f | m), two); $finish; end
+    end
   end
 `endif
+  // decode counted at least what the group takes
+  need_regs:  assert property (@(posedge clk) disable iff (rst) ren_go |-> (PRL+1)'(flh_n - fl_head) <= (PRL+1)'(need.xr) && (VPL+1)'(vflh_n - vfl_head) <= (VPL+1)'(need.vr));
+  need_queue: assert property (@(posedge clk) disable iff (rst) ren_go |-> lqid_t'(lqt_n - lq_tail) <= lqid_t'(need.ld) && sqid_t'(sqt_n - sq_tail) <= sqid_t'(need.st)
+                                                                      && ckid_t'(ckt_n - ck_tail) <= ckid_t'(need.br));
 endmodule

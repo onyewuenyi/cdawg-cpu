@@ -10,6 +10,7 @@ module rob import ooo_pkg::*; #(parameter int ND = 1, NF = 1, NB = 1) (
   input  logic               ren_go,
   input  logic [DW-1:0]      dqv,
   input  uop_t [DW-1:0]      dq,               // as decoded: this decides the numbers
+  input  logic [DWL-1:0]     need,             // groups it may start at most
   output robid_t [DW-1:0]    rid,              // the numbers the group being renamed gets
   output logic               ok,               // room for it, in groups and in the log
   output logic               gok,              // in groups
@@ -57,10 +58,6 @@ module rob import ooo_pkg::*; #(parameter int ND = 1, NF = 1, NB = 1) (
   function automatic gid_t gof(input robid_t r); return r[ROBL-1:GSL]; endfunction
   function automatic sid_t sof(input robid_t r); return r[GSL-1:0]; endfunction
   function automatic robid_t nextg(input robid_t r); return {r[ROBL:GSL] + 1'b1, GSL'(0)}; endfunction     // first place of the next group
-  // nothing follows these in a group: what comes next may be elsewhere, or they need the group's single set of fields
-  function automatic logic ender(input uop_t u);
-    return u.fu == FU_BR || u.bt != BT_COND || u.ptaken || u.fu == FU_SYS || (u.vset && u.last);
-  endfunction
 
   // what an instruction keeps
   typedef struct packed {fu_t fu; logic rvc, first, last, isv, vset, log; ftqid_t ftq; logic [3:0] eofs;} slot_t;
@@ -103,9 +100,9 @@ module rob import ooo_pkg::*; #(parameter int ND = 1, NF = 1, NB = 1) (
     end
     tail_n = t;
   end
-  // every instruction may start a group; the log takes at most one entry each
+  // the log takes at most one entry for each instruction
   wire [RGL:0] gused = rob_tail[ROBL:GSL] - rob_head[ROBL:GSL];
-  assign gok = gused <= (RGL+1)'(NG - DW - 1);
+  assign gok = gused <= (RGL+1)'(NG - 1) - (RGL+1)'(need);
   assign ok  = gok && lid_t'(ltail - lhead) <= lid_t'(NRL - DW);
 
   // ---- the CW oldest instructions
@@ -237,4 +234,5 @@ module rob import ooo_pkg::*; #(parameter int ND = 1, NF = 1, NB = 1) (
     end
   end
 `endif
+  need_group: assert property (@(posedge clk) disable iff (rst) ren_go |-> (RGL+1)'(tail_n[ROBL:GSL] - rob_tail[ROBL:GSL]) <= (RGL+1)'(need));    // as decode counted
 endmodule

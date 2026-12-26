@@ -24,21 +24,21 @@ package ooo_pkg;
   localparam int HTL    = NC > 1 ? $clog2(NC) : 1;
   // ---- machine width and window ----
   localparam int FH     = 16;          // halfwords in a fetch block (32 bytes)
-  localparam int NLD    = 2;           // load pipes
   localparam int NSTD   = 2;           // store-data pipes
   localparam int NAR    = 97;          // architectural registers: x0-x31, f0-f31, v0-v31, vl
   localparam int AVL    = 96;
-  localparam int NVX    = 2;           // vector pipes: all do simple integer work, the first NVFP floating point, the last multiplies, permutes, reduces
+  localparam int NVX    = 2;           // vector pipes: all do simple integer work, the first NVFP floating point, the last NVMU multiply, the last permutes, reduces
   localparam int NSRC   = 5;           // most sources of one operation
   localparam int NFP    = 2;           // floating-point pipes
   localparam int NHEV   = 10;          // events the performance counters can count
   localparam int IBL    = 6;           // log2 instruction buffer entries
-  // Three sizes of the same core.  The pipes are the same except for the number of ALUs; the width and everything that holds
-  // instructions differ.
+  // Three sizes of the same core.  They differ in width, in everything that holds instructions, and in the number of ALUs, load pipes
+  // and vector units.
 `ifdef CDAWG_MID
-  localparam int DW     = 4;
+  localparam int DW     = 6;
   localparam int CW     = 6;
   localparam int NALU   = 4;
+  localparam int NLD    = 2;
   localparam int RGL    = 6;
   localparam int RLL    = 8;
   localparam int PRL    = 8;
@@ -47,6 +47,7 @@ package ooo_pkg;
   localparam int FTQL   = 6;
   localparam int CKL    = 5;
   localparam int QINT   = 16;
+  localparam int QMUL   = 16;
   localparam int QMEM   = 20;
   localparam int QSTD   = 20;
   localparam int QFP    = 24;
@@ -60,14 +61,17 @@ package ooo_pkg;
   localparam int TAGEI  = 9;
   localparam int NDTLB  = 32;
   localparam int NVFP   = 1;
+  localparam int NVMU   = 1;
   localparam int NXL    = 10;
   localparam int NDW    = 2;
   localparam int MSL    = 5;
+  localparam int MSL2   = 5;
 `else
 `ifdef CDAWG_SMALL
-  localparam int DW     = 3;           // decode / rename / dispatch width
+  localparam int DW     = 4;           // decode / rename / dispatch width
   localparam int CW     = 4;           // commit width
-  localparam int NALU   = 4;           // integer execution pipes: 0 and 1 also resolve branches, the last multiplies
+  localparam int NALU   = 4;           // integer execution pipes, an even number: 0 and 1 also resolve branches
+  localparam int NLD    = 2;           // load pipes
   localparam int RGL    = 5;           // log2 groups of the reorder buffer
   localparam int RLL    = 7;           // log2 entries of its log of registers written
   localparam int PRL    = 8;           // log2 physical registers, integer and floating point together
@@ -75,8 +79,9 @@ package ooo_pkg;
   localparam int SQL    = 4;           // log2 store queue entries
   localparam int FTQL   = 5;           // log2 fetch target queue entries
   localparam int CKL    = 4;           // log2 branch checkpoints
-  localparam int QINT   = 8;           // scheduler entries per integer port
-  localparam int QMEM   = 12;          // scheduler entries per memory port
+  localparam int QINT   = 8;           // scheduler entries for each ALU; a pair of them shares a queue
+  localparam int QMUL   = 8;           // for the multiplier and the divider
+  localparam int QMEM   = 12;          // for each load pipe, and for the addresses of stores
   localparam int QSTD   = 12;          // store-data scheduler
   localparam int QFP    = 12;          // floating-point scheduler
   localparam int QV     = 12;          // vector scheduler
@@ -85,17 +90,20 @@ package ooo_pkg;
   localparam int DBS    = 8;           // store data,
   localparam int DBF    = 8;           // floating point
   localparam int DBV    = 16;          // and vector; powers of two
-  localparam int VPL    = 6;           // log2 physical vector registers
+  localparam int VPL    = 7;           // log2 physical vector registers; with 64, code in groups of four waited for one
   localparam int TAGEI  = 8;           // log2 entries per slot of a TAGE table
   localparam int NDTLB  = 32;          // first-level data TLB
   localparam int NVFP   = 1;
+  localparam int NVMU   = 1;
   localparam int NXL    = 0;           // log2 entries of the table that lets fetch follow two taken branches per cycle; 0: none
   localparam int NDW    = 1;           // data-side page walks at once
   localparam int MSL    = 4;           // log2 L1D misses outstanding
+  localparam int MSL2   = 5;           // log2 L2 misses outstanding, for one core
 `else
-  localparam int DW     = 6;
+  localparam int DW     = 8;           // with six, loops over arrays filled 98% of the places once the ALUs shared their queues
   localparam int CW     = 8;
-  localparam int NALU   = 5;           // a fifth ALU for six instructions a cycle: with four, simple integer work waited for one
+  localparam int NALU   = 6;
+  localparam int NLD    = 3;
   localparam int RGL    = 7;
   localparam int RLL    = 9;
   localparam int PRL    = 9;
@@ -104,6 +112,7 @@ package ooo_pkg;
   localparam int FTQL   = 7;
   localparam int CKL    = 6;
   localparam int QINT   = 24;
+  localparam int QMUL   = 24;
   localparam int QMEM   = 32;
   localparam int QSTD   = 32;
   localparam int QFP    = 48;
@@ -117,9 +126,11 @@ package ooo_pkg;
   localparam int TAGEI  = 11;          // 2,048: with 1,024, a loop over text lost its branches' history to one another
   localparam int NDTLB  = 64;
   localparam int NVFP   = 2;
+  localparam int NVMU   = 2;           // int8 dot products filled the one pipe that could multiply
   localparam int NDW    = 4;
   localparam int NXL    = 11;
-  localparam int MSL    = 5;
+  localparam int MSL    = 6;
+  localparam int MSL2   = 6;           // memory answers after 100 cycles and gives a line every 2: that is 50 on the way
 `endif
 `endif
   // Clock gating and operand isolation: off unless built with GATING=1.  A block can be switched by itself here.
@@ -130,6 +141,7 @@ package ooo_pkg;
 `endif
   localparam bit GATE_FP_ARITH = GATING_EN;    // fp_arith_pipe
   localparam bit GATE_VPIPE    = GATING_EN;    // vpipe: the data of each stage, and its crypto
+  localparam int DWL    = $clog2(DW+1);  // bits of a number of instructions, 0 to DW
   localparam int NSH    = 16;          // registers that can have several names at once, through eliminated moves
   localparam int NMVL   = 5;           // log2 eliminated moves in flight
   localparam int NKC    = 2;           // values known at rename that a group may write to their registers there
@@ -202,6 +214,12 @@ package ooo_pkg;
   function automatic logic [46:0] vmask(input logic [2:0] lvl, input logic nap);                 // page-number bits inside the page
     // spelled out: computing it with a subtraction puts a 47-bit carry chain in every TLB lookup
     return nap ? 47'hf : {11'b0, {9{lvl > 3'd3}}, {9{lvl > 3'd2}}, {9{lvl > 3'd1}}, {9{lvl > 3'd0}}};
+  endfunction
+
+  // Whether lines a and b lie in the same region that is mapped as one, which a prefetch must not leave: the next page of the program
+  // can be anywhere in memory.  s: 0 a page of 4 KiB, 1 of 64 KiB, 2 of 2 MiB or more, or no translation
+  function automatic logic same_span(input logic [57:0] a, b, input logic [1:0] s);
+    return a[57:15] == b[57:15] && (s == 2'd2 || a[14:10] == b[14:10]) && (s != 2'd0 || a[9:6] == b[9:6]);
   endfunction
 
   // physical memory protection: 16 entries with 64-byte grain, so one check covers any access within a cache line
@@ -343,9 +361,12 @@ package ooo_pkg;
   function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
   function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction     // vector instruction for the serial unit
   function automatic logic vlong(input uop_t u); return u.op[2:0] > 3'(VO_PRM); endfunction      // vector operation of four cycles, not two
-  // a vector multiply-add that adds to its old destination (vfmacc and the like, also widening): the sum that adds to itself.  It
-  // reads the old destination a cycle after its other operands
-  function automatic logic vlate(input uop_t u); return u.fu == FU_V && u.op == 6'(VO_FP) && u.instr[31:26] ==? 6'b1?_11??; endfunction
+  // a vector multiply-add that adds to its old destination (vfmacc, vmacc and the like, also widening, and the dot products): the sum
+  // that adds to itself.  It reads the old destination a cycle after its other operands
+  function automatic logic vlate(input uop_t u);
+    return u.fu == FU_V && ((u.op == 6'(VO_FP) && u.instr[31:26] ==? 6'b1?_11??)
+                            || (u.op == 6'(VO_MUL) && u.instr[31:26] inside {6'h28, 6'h2a, 6'h2c, 6'h2e, 6'h2d, 6'h2f, [6'h3c:6'h3f]}));
+  endfunction
   // the same for scalar floating point.  The source that is added: 3 for a multiply-add, 2 for an add or subtract, 0 for no such source
   function automatic logic [1:0] flate(input uop_t u);
     return u.fu != FU_FP ? 2'd0 : u.instr[6:4] == 3'b100 ? 2'd3 : (u.instr[6:0] == 7'b1010011 && u.instr[31:28] == 4'b0) ? 2'd2 : 2'd0;
@@ -355,4 +376,13 @@ package ooo_pkg;
     f = epc[15:1] ^ {tgt[13:1], 2'b0} ^ {5'b0, epc[25:16]};
     return {h[HL-3:0], 2'b00} ^ HL'(f);
   endfunction
+  // What a decoded group will take at most: groups of the reorder buffer, checkpoints, places in the load and the store queue, scalar
+  // and vector registers, and places in the dispatch buffers for integer, memory, floating-point and vector work.  Decode counts it,
+  // so that rename does not have to keep room for DW of each.
+  typedef struct packed {logic [DWL-1:0] gr, br, ld, st, xr, vr, in, me, fp, ve;} need_t;
+  // nothing follows these in a group of the reorder buffer: what comes next may be elsewhere, or they need its single set of fields
+  function automatic logic ender(input uop_t u);
+    return u.fu == FU_BR || u.bt != BT_COND || u.ptaken || u.fu == FU_SYS || (u.vset && u.last);
+  endfunction
+  function automatic logic isvr(input areg_t r); return r[6:5] == 2'b10; endfunction                      // a vector register
 endpackage

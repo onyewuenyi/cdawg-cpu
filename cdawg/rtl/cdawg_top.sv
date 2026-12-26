@@ -46,13 +46,14 @@ module cdawg_top import ooo_pkg::*; (
   output logic [NC-1:0][63:0] mw_a, mw_l2, mw_pa, mw_pd,
   output logic [NC-1:0][127:0] mw_d,
   output logic [NC-1:0][15:0] mw_bm,
-  output logic [NC-1:0][2:0] td_n,
+  output logic [NC-1:0][3:0] td_n,
   output logic [NC-1:0][3:0] td_why,
-  output logic [NC-1:0][3:0] td_el,
+  output logic [NC-1:0][3:0] td_el, td_c,
   output logic [16*NC+1:0] ev                 // 16 of each core, then the two of the L2
 );
   logic [NC-1:0] i_v, i_rdy, ir_v, d_v, d_we, d_m, d_fl, d_inv, d_fdone, d_rdy, dr_v, dr_rdy;
   logic [NC-1:0][57:0] i_line, d_line;
+  logic [NC-1:0][1:0]  d_sp;
   logic [NC-1:0][1:0] i_id, ir_id;
   logic [NC-1:0][5:0] d_id;
   logic [NC-1:0][511:0] ir_d, d_wd;
@@ -75,7 +76,7 @@ module cdawg_top import ooo_pkg::*; (
 `define CORE_PORTS(W) \
     .clk, .rst(rst || off[c]), .hartid(HTL'(c)), .reset_pc, .nopf, .vund, .mtip(mtip[c]), .msip(msip[c]), .meip(meip[c]), .seip(seip[c]), .mtime, \
     .i_v(i_v[c]), .i_line(i_line[c]), .i_id(i_id[c]), .i_rdy(i_rdy[c]), .ir_v(ir_v[c]), .ir_id(ir_id[c]), .ir_d(ir_d[c]), \
-    .d_v(d_v[c]), .d_we(d_we[c]), .d_m(d_m[c]), .d_wk(d_wk[c]), .d_line(d_line[c]), .d_wd(d_wd[c]), .d_id(d_id[c]), .d_fl(d_fl[c]), .d_inv(d_inv[c]), \
+    .d_v(d_v[c]), .d_we(d_we[c]), .d_m(d_m[c]), .d_wk(d_wk[c]), .d_line(d_line[c]), .d_sp(d_sp[c]), .d_wd(d_wd[c]), .d_id(d_id[c]), .d_fl(d_fl[c]), .d_inv(d_inv[c]), \
     .d_fdone(d_fdone[c]), .d_rdy(d_rdy[c]), .dr_v(dr_v[c]), .dr(dr[c]), .dr_rdy(dr_rdy[c]), \
     .io_v(c_iov[c]), .io_we(c_iowe[c]), .io_addr(c_ioa[c]), .io_wd(c_iod[c]), .io_size(c_ios[c]), .io_ack(c_ioack[c]), .io_rd, \
     .tr_v(tr_v[c][(W)-1:0]), .tr_rdv(tr_rdv[c][(W)-1:0]), .tr_sync(tr_sync[c][(W)-1:0]), .tr_pc(tr_pc[c][(W)-1:0]), .tr_wd(tr_wd[c][(W)-1:0]), .tr_instr(tr_instr[c][(W)-1:0]), .tr_rd(tr_rd[c][(W)-1:0]), \
@@ -83,7 +84,7 @@ module cdawg_top import ooo_pkg::*; (
     .st_v(st_v[c]), .st_addr(st_addr[c]), .st_data(st_data[c]), .st_size(st_size[c]), \
     .tr_satp(tr_satp[c]), .tr_vsatp(tr_vsatp[c]), .tr_hgatp(tr_hgatp[c]), .tr_prv(tr_prv[c]), .tr_dprv(tr_dprv[c]), .tr_virt(tr_virt[c]), .tr_dvirt(tr_dvirt[c]), .tr_dpmm(tr_dpmm[c]), \
     .tr_vs(tr_vs[c][(W)-1:0]), .tr_vsl(tr_vsl[c][(W)-1:0]), .tr_vsp(tr_vsp[c][(W)-1:0]), .tr_vsq(tr_vsq[c][(W)-1:0]), .tr_vsm(tr_vsm[c][(W)-1:0]), .tr_vst(tr_vst[c]), .tr_vsa(tr_vsa[c]), .tr_vsd(tr_vsd[c]), .tr_vss(tr_vss[c]), \
-    .mw(mw[c]), .td_n(td_n[c]), .td_why(td_why[c]), .td_el(td_el[c]), .ev(ev[16*c +: 16])
+    .mw(mw[c]), .td_n(td_n[c]), .td_why(td_why[c]), .td_el(td_el[c]), .td_c(td_c[c]), .ev(ev[16*c +: 16])
   memw_t [NC-1:0] mw;
   for (genvar c = 0; c < NBIG; c++) begin : g
     core core(`CORE_PORTS(CW));

@@ -1,5 +1,5 @@
 # Build the CDAWG core simulator:  source ../cdawg-env.sh && make
-# TIER=small builds the 3-wide version into build-small, TIER=mid the 4-wide one into build-mid
+# TIER=small builds the 4-wide version into build-small, TIER=mid the 6-wide one into build-mid
 # GATING=1 switches on clock gating and operand isolation; ASIC=1 as well builds the gates as latch and AND instead of clock enables
 # CHECK=1 adds assertions, consistency checks of the register free list and of the reorder buffer, random data in idle gated registers, and gating counts
 # each combination has a folder of its own, such as build-small-gated-check
@@ -30,7 +30,7 @@ ifneq ($(filter mixed three,$(TIER)),)
 override CORES := 4
 endif
 B    := build$(if $(filter small mid mixed three,$(TIER)),-$(TIER))$(if $(filter 4,$(CORES)),-quad)$(if $(GATING),-gated)$(if $(ASIC),-asic)$(if $(CHECK),-check)$(if $(THREADS),-t$(THREADS))
-TDEF := $(if $(filter small,$(TIER)),+define+CDAWG_SMALL -CFLAGS -DDW=3,$(if $(filter mid,$(TIER)),+define+CDAWG_MID -CFLAGS -DDW=4,-CFLAGS -DDW=6))$(if $(filter mixed three,$(TIER)), +define+CDAWG_MIXED)$(if $(filter three,$(TIER)), +define+CDAWG_THREE)$(if $(filter 4,$(CORES)), +define+CDAWG_QUAD -CFLAGS -DNC=4)$(if $(GATING), +define+CDAWG_GATING)$(if $(ASIC), +define+CDAWG_ASIC) $(if $(CHECK),+define+CDAWG_CHECK --assert,--noassert)$(if $(THREADS), --threads $(THREADS))
+TDEF := $(if $(filter small,$(TIER)),+define+CDAWG_SMALL -CFLAGS -DDW=4,$(if $(filter mid,$(TIER)),+define+CDAWG_MID -CFLAGS -DDW=6,-CFLAGS -DDW=8))$(if $(filter mixed three,$(TIER)), +define+CDAWG_MIXED)$(if $(filter three,$(TIER)), +define+CDAWG_THREE)$(if $(filter 4,$(CORES)), +define+CDAWG_QUAD -CFLAGS -DNC=4)$(if $(GATING), +define+CDAWG_GATING)$(if $(ASIC), +define+CDAWG_ASIC) $(if $(CHECK),+define+CDAWG_CHECK --assert,--noassert)$(if $(THREADS), --threads $(THREADS))
 # the small and mid-size cores of a build of several sizes are copies of the RTL with other names and sizes
 CORE := $(filter rtl/%,$(filter-out rtl/l2/% rtl/cdawg_top.sv,$(RTL)))
 COPY := $(if $(filter mixed three,$(TIER)),$(addprefix $(B)/copy/,$(CORE)))$(if $(filter three,$(TIER)), $(addprefix $(B)/copy-mid/,$(CORE)))

@@ -14,14 +14,15 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
   input  logic  [NP-1:0][1:0] acc,            // 0 read, 1 write, 2 execute, 3 read that needs execute permission (HLVX)
   output logic  [NP-1:0]     hit, pf,         // pf: a fault of any kind found by the walk, to be settled at the head
   output xlen_t [NP-1:0]     pa,
-  output logic  [NP-1:0]     nc               // uncached page
+  output logic  [NP-1:0]     nc,              // uncached page
+  output logic  [NP-1:0][1:0] span            // how large a region is mapped as one (see same_span)
 );
   tlbe_t               e [N];
   if (N & (N - 1)) $fatal(1, "tlb: N must be a power of two");  // the write pointer and the read tree assume it
   logic [$clog2(N)-1:0] wp;
   always_comb
     for (int p = 0; p < NP; p++) begin
-      hit[p] = 1; pf[p] = 0; pa[p] = va[p]; nc[p] = 0;
+      hit[p] = 1; pf[p] = 0; pa[p] = va[p]; nc[p] = 0; span[p] = 2'd2;
       if (en[p] && ctx[p].on) begin
         tlbe_t m; logic found; logic [N-1:0] mt, lo; tlbe_t [N-1:0] t;
         m = '0; found = 0; mt = '0; lo = '0; t = '0;
@@ -40,7 +41,7 @@ module tlb import ooo_pkg::*; #(parameter int N = 64, NP = 1) (
           hit[p] = found;
           if (found) begin
             pa[p] = {8'b0, (m.ppn & ~44'(vmask(m.lvl, m.nap))) | (va[p][55:12] & 44'(vmask(m.lvl, m.nap))), va[p][11:0]};
-            nc[p] = m.nc;
+            nc[p] = m.nc; span[p] = m.nap ? 2'd1 : m.lvl != 0 ? 2'd2 : 2'd0;
             pf[p] = m.flt || !m.a
               || (acc[p] == 2'd0 && !((m.r || (ctx[p].mxr && m.x)) && (m.gr || (ctx[p].gmxr && m.gx))))
               || (acc[p] == 2'd1 && !(m.w && m.d && m.gw)) || (acc[p][1] && !(m.x && m.gx))

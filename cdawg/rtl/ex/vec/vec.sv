@@ -43,7 +43,10 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
   output vreg_t [NVR-1:0]      fr_d,
   input  logic  [NVW-1:0]      fw_v,
   input  preg_t [NVW-1:0]      fw_p,
-  input  vreg_t [NVW-1:0]      fw_d
+  input  vreg_t [NVW-1:0]      fw_d,
+  input  logic                 cp_v,         // copy the register of name cp_r, before this unit starts
+  input  logic [4:0]           cp_r,
+  input  logic [VPL-1:0]       cp_d
 );
   localparam int VLEN = 128;
   logic [VLEN-1:0] v [NVPR];                 // the physical registers, shared with the fast pipes
@@ -366,6 +369,7 @@ module vec import ooo_pkg::*; #(parameter int NVR = 1, NVW = 1) (
         default: ;
       endcase
       for (int k = 0; k < NVW; k++) if (fw_v[k]) v[fw_p[k][VPL-1:0]] <= fw_d[k];
+      if (cp_v) v[cp_d] <= v[mp[cp_r]];
       if (vtw) begin vt <= vtd; vill <= 0; end
       if (!go || fin) begin run <= 0; st <= V_RUN; ffl <= 0; end
       if (go && fin && !exc) begin
