@@ -18,7 +18,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 
 | | |
 |---|---|
-| Fetch | two 32-byte blocks of a page per cycle: consecutive ones, or a block and the target of the taken branch that ends it; 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
+| Fetch | two 32-byte blocks of a page per cycle: consecutive ones, or a block and the target of the taken branch that ends it; 32 KiB 8-way I-cache, fetch target queue of 128 blocks (64 on the mid-size core, 32 on the small one), no bubble on predicted-taken branches |
 | Prediction | 4 branches per 32-byte block: 4K-entry BTB, 6-table TAGE on a 200-bit path history, 2-table history-based indirect-jump predictor, 32-entry return stack |
 | Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery), each returned once its branch and the older ones have executed; register moves and zeroing are done here, without a scheduler entry, and so are constants (lui, auipc, li, the link of a jal, lui+addi), nops and direct jumps |
 | Window | reorder buffer of 128 groups of up to 4 instructions, with a 512-entry log of the registers they write; 128 loads, 64 stores, 8-wide commit |

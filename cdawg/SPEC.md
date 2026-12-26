@@ -1,6 +1,6 @@
 # CDAWG target specification and status
 
-The target is the "P870+" v2.0 feature list. This page compares it with the RTL as of 2026-12-25.
+The target is the "P870+" v2.0 feature list. This page compares it with the RTL as of 2026-12-26.
 Status: **done**, **part** (exists, smaller or simpler than the target), **todo**, **blocked** (no stable definition or tools).
 
 ## Core
@@ -67,14 +67,15 @@ Compiler: GCC 16.2. Model: Sail 0.17.1. Tests: the pinned riscv-arch-test. Check
 
 Dispatch slots lost, from `+stats` on CoreMark and the kernels in `bench/kernels.c`:
 
-- Branchy code (sort, tree search, interpreter, string scan) loses about half its slots to mispredicted paths and the refill
-  after them, and 20 to 40% to fetch bandwidth. The instruction cache costs almost nothing in any of them.
+- Branchy code (sort, tree search, string scan) loses about half its slots to mispredicted paths and the refill
+  after them, and 20 to 40% to fetch bandwidth. The instruction cache costs almost nothing in any of them. The interpreter was one
+  of these until 2026-12-26: its indirect jumps were mispredicted because half of their predictor was never used.
 - Floating-point loops waited on a full ROB and CoreMark on its schedulers. Since the dispatch buffers and the grouped ROB (below),
   both waited mostly on branch checkpoints: 25% of matrix multiply's slots and 20% of CoreMark's.
 - Since 2026-12-25 ("Wider, and what was built instead") matrix multiply commits in 94% of its slots, at 5.3 instructions a cycle.
   CoreMark still stops for a checkpoint in 18% of its slots, and more checkpoints do not help it: its branches wait for loads. The
-  triad stops for the store queue in 16% (it was 54%). Random and paged loads stop for a full ROB (52% and 76%) while the
-  oldest load waits.
+  triad stops for the store queue in 16% (it was 54%). Random, strided and paged loads stop for a full ROB (70%, 76% and 83%)
+  while the oldest load waits, and the interpreter commits in 75% of its slots.
 
 What each change bought:
 
@@ -141,21 +142,21 @@ Vector pipes, cycles for the loops in `bench/vec.c` (big core; `bench/run_vec.sh
 
 `bench/ai.c` holds small stand-ins for the CPU side of AI serving; `bench/run_ai.sh` runs them as scalar code, vector code, and vector
 code in groups of up to four registers (x4). `+stats` now ends with memory traffic, reads in flight and a one-line verdict on what
-limits the program. Big core, cycles, measured again on 2026-12-25 after the changes listed under "Ideas from Apple's cores" and
+limits the program. Big core, cycles, measured again on 2026-12-26 after the changes listed under "Ideas from Apple's cores" and
 "Wider, and what was built instead":
 
 | Kernel | Scalar | Vector | Vector x4 | Limited by (best vector version, else scalar) |
 |---|---|---|---|---|
 | Prefill, int8 | 388,504 | 206,936 | 55,453; 21,584 with dot product | with dot product, branch prediction: 39% of slots |
-| Prefill, fp16 | 55,600 | 16,517 | 7,384 | vector registers: rename stops for one in 44% of slots |
+| Prefill, fp16 | 55,606 | 16,517 | 7,384 | vector registers: rename stops for one in 44% of slots |
 | Prefill, fp32, four tokens at once | 243,809 | - | 33,358 | by count, the two floating-point pipes: 8 pieces of multiply-add an iteration |
 | Decode, int8, 768 KiB | 1,152,177 | 745,433 | 250,854; 83,035 with dot product | a full vector scheduler (37% of slots), load queue (14%); memory bus 45% busy |
-| Decode, fp32, 768 KiB | 371,062 | 109,748 | 82,374 | a full vector scheduler (33%), load queue (20%); memory bus 45% busy |
-| Attention over KV cache | 303,588 | 103,796 | 112,224 | the plain vector version: a full ROB (18% of slots); memory bus 33% busy |
-| Embedding lookup | 363,355 | 98,214 | 97,993 | store-data scheduler (64% of slots); 5 reads in flight, 32 possible |
-| Embedding lookup, 4K pages | 412,421 | 118,750 | 119,417 | address translation: a page walk is under way 64% of the time |
+| Decode, fp32, 768 KiB | 370,921 | 109,748 | 82,374 | a full vector scheduler (33%), load queue (20%); memory bus 45% busy |
+| Attention over KV cache | 297,660 | 103,796 | 109,682 | the plain vector version: a full ROB (18% of slots); memory bus 33% busy |
+| Embedding lookup | 303,556 | 91,160 | 79,295 | a full ROB (45% of slots); 6 reads in flight, 32 possible |
+| Embedding lookup, 4K pages | 343,542 | 111,488 | 98,360 | address translation: a page walk is under way 73% of the time, and the ROB is full in 55% of slots |
 | Tokenizer | 258,074 | - | - | branch prediction: 76% of slots |
-| Graph search | 1,742,408 | - | - | branch prediction (52% of slots), then fetch (28%) |
+| Graph search | 1,631,962 | - | - | branch prediction (59% of slots), then a full ROB (16%) |
 
 Against the core of 2026-12-23: embedding lookup 144,076 to 98,083, fp32 prefill 51,833 to 33,301, fp16 prefill 14,863 to 7,711,
 attention 121,344 to 116,527, int8 decode 258,941 to 250,822; int8 decode with the dot product is slower, 107,456 to 128,974
@@ -165,7 +166,8 @@ kernels that sum into one register take half the time (fp16 prefill 108,031 to 5
 fp16 prefill x4 7,711 to 7,384, attention x4 116,527 to 112,224, fp32 decode x4 1.8% slower, the other vector runs within 0.4%.
 Then the vector loads that no longer wait for their old destination (the last item built there): fp16 prefill vector 32,809 to
 16,517, fp32 decode vector 210,191 to 109,748 and x4 118,142 to 82,374, int8 decode with the dot product 128,780 to 83,035,
-attention vector 149,812 to 103,796; the other 22 runs identical.
+attention vector 149,812 to 103,796; the other 22 runs identical. The three changes of 2026-12-26 (the last items there): the embedding
+lookups 6% to 19% faster, scalar attention and x4 2%, graph search 6%, the other 18 runs within 0.1%.
 
 The first items below were built from an earlier version of this table. What each bought:
 
@@ -219,7 +221,8 @@ at a time. Cycles are whole programs ([docs/baseline_cycles.txt](docs/baseline_c
   to 365,539, strided loads 130,536 to 128,686. `+stats` now prints the share of committed instructions that never issued, moves
   included: 8.3% in CoreMark, 13.3% in sort.
 - **Dispatch buffers.** A renamed instruction that finds its scheduler full waits in a queue in front of it instead of stopping
-  rename: 32 entries each for integer, memory and vector, 16 for store data and floating point (small core 8, vector 16). The
+  rename: 32 entries each for integer, memory and vector, 16 for store data (32 since 2026-12-26) and floating point (small core 8,
+  vector 16). The
   queue has no wake-up logic. An instruction leaves in order, and its sources are looked up in the table of ready registers as it
   does. fp32 prefill in blocks 80,912 to 62,438 cycles (small core 124,599 to 101,894), CoreMark 170,846 to 169,834; fp32 decode and
   strided loads 0.9% slower, the others within 0.3%. In CoreMark the slots lost to full schedulers fall from 17.9% to 7.4%, and most
@@ -338,6 +341,27 @@ Built, each measured on top of the one before:
   by it: never waiting, waiting one cycle too short, and never waking. It also found a fault that was there before: a masked
   load of no elements under the tail-agnostic policy filled its destination with ones, where nothing may be written. That is
   corrected.
+- **A load is sent when the data it waits for is issued.** A load that finds an older store to its address, but not yet the store's
+  data, sleeps in the load queue. It used to be woken once the data was written. Now the store-data scheduler tells the load
+  queue which store it issues, and the load is sent at once and meets the data where it looks for it, 2 cycles sooner. The
+  dispatch buffer in front of that scheduler is twice as long as well (32 entries, 16 on the mid-size core): in the embedding
+  lookups it was full in 51% to 76% of slots, because each sum is stored and loaded again. Embedding lookup 97,993 to 79,295 (x4), 98,214
+  to 91,160 (vector) and 363,355 to 303,556 (scalar), much the same with 4K pages, attention x4 112,224 to 109,682; CoreMark
+  0.1% and sort 0.2% slower. Mid-size core: 0.2% to 2.1% faster on the same kernels; small core, which keeps its buffer of 8:
+  up to 3.1%. Cost: one bit for each store, and a choice of the awaited store's bit in each load queue entry, in front of the
+  replay picker; whether that fits a cycle is not known.
+- **The indirect-jump predictor uses its second table.** It has two, indexed with 16 and with 64 bits of the path taken, and a miss
+  claimed an entry in the long one only when the short one had the jump. Two places of a program that take turns in one entry of
+  the short table push each other out, neither ever hits, and nothing reached the long one. A miss now claims an entry in both.
+  Interpreter 319,727 to 90,026 (mid-size 340,554 to 101,829, small 365,378 to 134,044), mispredictions 3,271 to 90; nothing else
+  in the benchmarks jumps indirectly often enough to change. As that is one program, a small stack machine was run as well, four
+  programs with a switch and with threaded code: all eight are 6% to 57% faster. Other shapes were compared in a model of the predictor:
+  with 24 and 64 bits, or three tables, it mispredicts less, but 24 and 64 bits built into the core came out within 2.5% either way, so 16 and 64
+  stay. Cost: none; one more write a miss.
+- **A fetch queue of 128 blocks on the big core**, in place of 64: with more checkpoints and a deeper window behind it, the queue filled and
+  fetch stopped (28% of slots in graph search, 80% in strided loads). Graph search 1,739,284 to 1,631,962, strided loads 58,569
+  to 56,671, the others within 0.1%. An earlier trial, before checkpoints were returned early, had found nothing. The slots that
+  fetch lost are now lost to a full ROB. Cost: 64 more entries of branch history, return-stack pointer and return address.
 
 All of it together (cycles, whole programs; [docs/baseline.md](docs/baseline.md) has the three cores in full):
 
@@ -346,16 +370,16 @@ All of it together (cycles, whole programs; [docs/baseline.md](docs/baseline.md)
 | fp32 decode | 354,489 | 208,199 | -41.3% | -40.9% | -27.5% |
 | fp16 prefill | 14,956 | 13,411 | -10.3% | -4.6% | -1.2% |
 | fp32 prefill in blocks | 62,382 | 47,911 | -23.2% | -15.3% | -9.3% |
-| CoreMark | 169,657 | 165,385 | -2.5% | -0.1% | -0.2% |
-| Interpreter | 323,361 | 319,727 | -1.1% | 0.0% | 0.0% |
-| Matrix multiply | 38,703 | 28,550 | -26.2% | -28.3% | -22.8% |
-| Chained loads | 2,465,991 | 2,250,730 | -8.7% | -8.8% | -7.6% |
-| Paged loads | 152,192 | 146,283 | -3.9% | -3.0% | -1.3% |
-| Random loads | 56,486 | 56,351 | -0.2% | -5.0% | -6.5% |
-| Strided loads | 59,125 | 58,569 | -0.9% | -12.4% | -12.2% |
+| CoreMark | 169,657 | 165,545 | -2.4% | -0.5% | -0.2% |
+| Interpreter | 323,361 | 90,026 | -72.2% | -70.1% | -63.3% |
+| Matrix multiply | 38,703 | 28,586 | -26.1% | -28.3% | -22.8% |
+| Chained loads | 2,465,991 | 2,250,743 | -8.7% | -8.8% | -7.6% |
+| Paged loads | 152,192 | 146,183 | -3.9% | -3.0% | -1.3% |
+| Random loads | 56,486 | 56,296 | -0.3% | -5.0% | -6.5% |
+| Strided loads | 59,125 | 56,671 | -4.2% | -12.4% | -12.2% |
 | Triad | 430,857 | 269,173 | -37.5% | -15.8% | +3.2% |
 | Sieve | 100,891 | 94,678 | -6.2% | -1.6% | 0.0% |
-| Sort | 203,970 | 199,226 | -2.3% | 0.0% | -0.1% |
+| Sort | 203,970 | 199,676 | -2.1% | 0.0% | -0.1% |
 | String scan | 300,632 | 270,454 | -10.0% | 0.0% | 0.0% |
 | Tree search | 242,971 | 241,078 | -0.8% | -0.1% | 0.0% |
 
@@ -404,12 +428,12 @@ at once, predictor tables half the big core's, and two taken branches a cycle as
 
 | Cycles, timed part | Big | Mid | Small |
 |---|---|---|---|
-| CoreMark | 136,842 | 165,289 | 196,075 |
-| Sort | 184,258 | 195,001 | 209,319 |
+| CoreMark | 137,017 | 164,386 | 196,119 |
+| Sort | 184,717 | 195,001 | 209,319 |
 | Tree search | 150,962 | 159,820 | 154,112 |
-| Interpreter | 75,583 | 82,065 | 93,993 |
+| Interpreter | 34,892 | 40,689 | 53,423 |
 | Sieve | 94,171 | 103,194 | 129,281 |
-| Matrix multiply | 24,310 | 34,740 | 46,157 |
+| Matrix multiply | 24,346 | 34,740 | 46,157 |
 | String scan | 170,942 | 241,402 | 284,217 |
 
 Area, energy and clock speed have not been measured for any of them. All 15 programs on the three cores:
@@ -424,7 +448,8 @@ How the mid-size core got its sizes (whole programs, one size changed at a time)
   with 16; 16 cost CoreMark 2.2% and the sieve 1.4%. Why 32 is worse there than 16 is not understood.
 - **32 misses outstanding, as on the big core.** 16 made random loads 64% and strided loads 70% slower.
 - **Two page walks.** One made paged loads 62% slower (212,603 to 344,791).
-- **Two taken branches a cycle.** Without the second the interpreter is 5.0% slower (340,559 to 357,646).
+- **Two taken branches a cycle.** Without the second the interpreter is 5.0% slower (340,559 to 357,646, before its jumps were
+  predicted).
 - **128 vector registers.** 64 made fp16 16.2% and fp32 prefill 8.2% slower; 256 made fp32 decode 2.7% and fp16 2.3% faster.
 - **Not grown, though measured to help:** 64 branch checkpoints in place of 32 make strided loads 12.2%, random loads 4.8%, matrix
   multiply 1.9% and CoreMark 0.7% faster, for about 29,000 more bits of rename maps (919 bits each, from the widths in the
@@ -559,19 +584,22 @@ fix could recover, not a forecast. Best first; none is started.
 
 - [x] Fetch lines for stores early (2026-12-25, see "Wider, and what was built instead"). The triad lost 52% of slots to a full
       store queue and now loses 16%. Merging neighbouring stores is not done.
-- [ ] Study each branch: which ones mispredict, and how long each takes to resolve. Mispredictions take about 70% of slots in sort, 66% in the
-      interpreter, 62% in string scan, 31% in the sieve and 19% in CoreMark. One costs about 65 cycles in the interpreter and 11 in sort
-      (slots lost divided by mispredictions), so they need different fixes. The study decides between the next two.
-- [ ] Resolve branches sooner: run the instructions a branch depends on first. Aimed at the interpreter.
-- [ ] Turn short forward branches into conditional instructions inside the core. Aimed at sort, whose data is random. Measure with care:
-      letting the compiler use Zicond made string scan 6% slower and the interpreter 4% slower, and left sort unchanged.
+- [x] Study each branch: which ones mispredict, and how long each takes to resolve (2026-12-26). The interpreter's were indirect jumps, and
+      are gone. For the rest there is no cheap gain left. Of the mispredictions in sort none is a short forward branch, in string scan
+      26% are, in CoreMark and the tokenizer 2%, so turning those into conditional instructions is not worth building. A model of the
+      direction predictor, trained 40 branches late as in the core, mispredicts 10% less in string scan with tables four times as
+      large or with 12 tables, and no less elsewhere; a corrector on top of it (bias, local history, loop count) saves 8% to 9% in tree
+      search and the sieve and nothing in sort or the tokenizer. A misprediction costs about 4 cycles to refill and 6 to 27 on the
+      wrong path.
 - [x] 256 vector registers instead of 128 on the big core (2026-12-25, see "Ideas from Apple's cores").
 - [ ] Sum vectors in any order where the standard allows it (`vfredusum`).
+- [ ] `+stats` counts each piece of a vector instruction when it is dispatched, and the instruction once when it commits. In vector
+      code part of the committed work is therefore printed as "wrong path". To be corrected with the next change to the RTL.
 - [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger window. Random and
       paged loads lose 52% and 76% of slots to a full ROB because the oldest load waits. Large change. (They lost 70% and 81% to
       branch checkpoints until a checkpoint was returned when its branch had executed, on 2026-12-25; that gained strided loads
-      1.2%. Strided loads now lose 80% of slots with nothing to rename, which fits a full fetch target queue of 64; not separated.)
-
+      1.2%. Strided loads then lost 80% of slots with nothing to rename, because the fetch queue was full; with a longer one they
+      lose 76% to a full ROB.)
 - [x] Let a vector load start before its old destination is ready (2026-12-25, see "Wider, and what was built instead").
 - [ ] The same for the vector pipes. Under the tail-undisturbed policy an operation that writes its whole register still waits
       for the old one: a loop of two loads and a `vfmul` takes 4.0 cycles an iteration, and 2.15 with `vfmacc` in its place,
@@ -599,10 +627,10 @@ micro-op cache, value prediction, bigger schedulers and simple memory renaming.
 ## Order of work
 
 1. Done: boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. The branch study, then the rest of "Still to build: performance". More fusion (pairs with the same destination,
+2. The prefetchers and the third load pipe, then the rest of "Still to build: performance". More fusion (pairs with the same destination,
    compare-branch). (Move elimination, load-address fusion, two taken branches per cycle, the AI table's first items, early
-   lines for stores, the fifth ALU, the sum that follows itself after 2 cycles and the vector load that does not wait for its
-   old destination are done; 8-wide and a micro-op cache wait for a program that needs them.)
+   lines for stores, the fifth ALU, the sum that follows itself after 2 cycles, the vector load that does not wait for its
+   old destination and the branch study are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
 5. (Done: an L2 shared by 4 coherent cores, of two or three sizes together.) Next: a cache between L1D and L2, ECC, and Linux on four big cores.

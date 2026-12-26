@@ -501,7 +501,8 @@ module core import ooo_pkg::*; import cvw::*; (
   uop_t          hu;                                    // instruction at the head
   wire sysop_t   hop = sysop_t'(hu.op[4:0]);
   logic          vm_v, vm_we, vm_chk;  logic [1:0] vm_size;  xlen_t vm_a, vm_wd;     // vector element access
-  sqid_t [NSTD-1:0] sd_sq;  vreg_t [NSTD-1:0] sd_d;  logic [NSTD-1:0] sd_v;
+  sqid_t [NSTD-1:0] sd_sq, si_sq;  vreg_t [NSTD-1:0] sd_d;  logic [NSTD-1:0] sd_v;
+  always_comb for (int p = 0; p < NSTD; p++) si_sq[p] = ss_u[p].sq;
   logic [DW-1:0] al_v;
   always_comb begin
     for (int p = 0; p < NSTD; p++) begin sd_v[p] = rs_v[p] && !dead(rs[p].rob); sd_sq[p] = rs[p].sq; sd_d[p] = rs[p].ps1[PRL] ? vrv[4*NVX+2*(NLD+1)+p] : 128'(rv[2*NI+NLD+1+p]); end
@@ -514,7 +515,7 @@ module core import ooo_pkg::*; import cvw::*; (
     .rl_v(rm_v[NLD-1:0]), .rl(rm[NLD-1:0]), .rl_a(rv[2*NI +: NLD]), .rl_x(rv[VRP+2*NVX +: NLD]), .rs_v(rm_v[NLD]), .rs(rm[NLD]), .rs_a(rv[2*NI+NLD]),
     .rl_bm(mb), .rl_fm(mf), .rl_sz(mz), .rl_bad(mbad), .vl_v, .vl_p, .vl_o, .vl_d, .vl_bm, .vl_fm, .mbn_v, .mbn_rob,
     .cs_i, .cs_a(tr_vsl), .cs_l(tr_vsp), .cs_d(tr_vsq), .cs_m(tr_vsm),
-    .sd_v, .sd_sq, .sd_d, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .sp_v, .sp_p, .sp_bad, .sp_bp, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
+    .sd_v, .sd_sq, .sd_d, .si_v(ss_v), .si_sq, .ld_block, .wb_v, .wb_rdv, .wb_p, .wb_d, .sp_v, .sp_p, .sp_bad, .sp_bp, .wb_rob, .sta_v, .sta_rob, .lx_v, .lx_rob, .lx_tval, .lx_pf, .ctx(dctx), .pmpcfg, .pmpaddr, .tlb_flush,
     .tlb_fill(dw_fill), .wks_v(dw_busy), .wks_ns(dw_bns), .wks_vpn(dw_vpn), .walk_id(dw_id), .tlb_e, .walk_v(dw_v), .walk_va(dw_va), .walk_ns(dw_ns), .ns_ctx, .ns_hv(y_hv), .ns_hx(y_hx), .ns_mis(hl_mis), .pw_v, .pw_we, .pw_pa, .pw_wd, .pw_ack, .pw_d, .ns_cbo(hu.instr[22:20]), .l2_fl(d_fl), .l2_inv(d_inv), .l2_fdone(d_fdone),
     .viol_v, .viol_rob, .lost_v, .lost_rob, .cm_ld, .cm_st, .lq_head, .sq_head, .sq_cp, .ns_v, .ns_op(hop == S_VEC ? (vm_we ? S_VST : S_VLD) : hop == S_HLV ? S_VLD : hop == S_HSV ? S_VST : hop), .ns_chk(hop == S_VEC ? vm_chk : hl_chk), .ns_f5(hop == S_VEC || y_hv ? 5'b11111 : hu.instr[31:27]),
     .ns_size(hop == S_VEC ? vm_size : hl_mis ? 2'd0 : hu.msize), .ns_addr(ns_a), .ns_wd(hop == S_VEC ? vm_wd : y_hv ? sb >> {hl_k, 3'b0} : sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .sq_idle, .io_busy,

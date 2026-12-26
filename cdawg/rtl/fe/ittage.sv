@@ -55,9 +55,14 @@ module ittage import ooo_pkg::*; (
     else if (uv) begin
       if (y1) t1[u1[IDX-1:0]] <= learn(x1, utgt);
       else if (y0) t0[u0[IDX-1:0]] <= learn(x0, utgt);
-      if (umisp && !y1) begin                                  // claim an entry with more history
-        if (y0) begin if (!x1.v || x1.conf == 0) t1[u1[IDX-1:0]] <= '{1'b1, u1[17:9], 2'd0, utgt}; else t1[u1[IDX-1:0]].conf <= x1.conf - 1; end
-        else    begin if (!x0.v || x0.conf == 0) t0[u0[IDX-1:0]] <= '{1'b1, u0[17:9], 2'd0, utgt}; else t0[u0[IDX-1:0]].conf <= x0.conf - 1; end
+      // A miss claims an entry in both tables, unless the short one had the jump: that entry is then wrong, and more history is
+      // wanted.  Claiming the short one first and the long one only after a hit there left the long one unused when two places
+      // of a program took turns in one entry of the short one: neither ever hit.
+      if (umisp && !y1) begin
+        if (!x1.v || x1.conf == 0) t1[u1[IDX-1:0]] <= '{1'b1, u1[17:9], 2'd0, utgt}; else t1[u1[IDX-1:0]].conf <= x1.conf - 1;
+        if (!y0) begin
+          if (!x0.v || x0.conf == 0) t0[u0[IDX-1:0]] <= '{1'b1, u0[17:9], 2'd0, utgt}; else t0[u0[IDX-1:0]].conf <= x0.conf - 1;
+        end
       end
     end
 endmodule

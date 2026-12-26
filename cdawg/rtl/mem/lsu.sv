@@ -43,6 +43,8 @@ module lsu import ooo_pkg::*; (
   input  logic [NSTD-1:0]    sd_v,
   input  sqid_t [NSTD-1:0]   sd_sq,
   input  vreg_t [NSTD-1:0]   sd_d,
+  input  logic [NSTD-1:0]    si_v,                  // store data that is being issued: sd brings it a cycle later
+  input  sqid_t [NSTD-1:0]   si_sq,
   output logic [NLD:0]       ld_block,              // a replay takes this port; issue nothing to it
   // completion
   output logic [NLD:0]       wb_v,                  // [NLD] is the uncached path
@@ -150,6 +152,7 @@ module lsu import ooo_pkg::*; (
   logic         lq_cov [NLQ];              // the awaited store covers the load, so its data is enough
 
   logic         sq_av [NSQ], sq_dv [NSQ];
+  logic         sq_di [NSQ];               // its data has been issued: here now, or before a load that is sent now can look for it
   xlen_t        sq_addr [NSQ];
   vreg_t        sq_data [NSQ];
   logic [2:0]   sq_size [NSQ];
@@ -256,6 +259,9 @@ module lsu import ooo_pkg::*; (
   always_comb for (int p = 0; p < NLD; p++) m_ways[p] = m_l[p].way;
 
   // ---------------------------------------------------------------- replay selection
+  // A load that sleeps for the data of a store is sent as soon as that has been issued, and finds it when it gets there
+  logic [NLQ-1:0]  lq_di;
+  always_comb for (int i = 0; i < NLQ; i++) lq_di[i] = lq_st[i] == L_SQW && lq_cov[i] && sq_di[lq_wsq[i][SQL-1:0]];
   logic [NLD-1:0]  rp_v;
   lqid_t [NLD-1:0] rp_i;
   always_comb begin
@@ -264,7 +270,7 @@ module lsu import ooo_pkg::*; (
     for (int k = 0; k < NLQ; k++) begin
       lqid_t i;
       i = lq_head + lqid_t'(k);
-      if (n < NLD && lq_v[i[LQL-1:0]] && lq_st[i[LQL-1:0]] == L_RDY) begin
+      if (n < NLD && lq_v[i[LQL-1:0]] && (lq_st[i[LQL-1:0]] == L_RDY || lq_di[i[LQL-1:0]])) begin
         rp_v[n[$clog2(NLD)-1:0]] = 1; rp_i[n[$clog2(NLD)-1:0]] = i; n = n + 1;
       end
     end
@@ -672,14 +678,14 @@ module lsu import ooo_pkg::*; (
     ev_dmiss <= 0; ev_pf <= 0; ev_fwd <= m1[0].v && m_fwd[0];
     if (rst) begin
       for (int i = 0; i < NLQ; i++) lq_v[i] <= 0;
-      for (int i = 0; i < NSQ; i++) begin sq_av[i] <= 0; sq_dv[i] <= 0; sq_tw[i] <= 0; end
+      for (int i = 0; i < NSQ; i++) begin sq_av[i] <= 0; sq_dv[i] <= 0; sq_di[i] <= 0; sq_tw[i] <= 0; end
       for (int i = 0; i < NMSHR; i++) begin ms_v[i] <= 0; ms_sent[i] <= 0; ms_m[i] <= 0; end
       lq_head <= 0; sq_head <= 0; sq_cp <= 0; wl_i <= 0;
     end else begin
       // sleeping loads wake
       for (int i = 0; i < NLQ; i++) begin
         case (lq_st[i])
-          L_SQW: if (sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || (lq_cov[i] && sq_dv[lq_wsq[i][SQL-1:0]])) lq_st[i] <= L_RDY;
+          L_SQW: if (sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || lq_di[i]) lq_st[i] <= L_RDY;
           L_ADW: if (lq_wall[i] ? sqid_t'(lq_sqt[i] - sq_head) > sqid_t'(NSQ) || sqid_t'(lq_sqt[i] - sq_head) <= sqid_t'(sq_unk - sq_head)
                                 : sqid_t'(lq_wsq[i] - sq_head) >= sqid_t'(NSQ) || sq_av[lq_wsq[i][SQL-1:0]]) lq_st[i] <= L_RDY;
           L_MSW: if (!ms_v[lq_ms[i]] || ms_line[lq_ms[i]] != lq_addr[i][63:6]) lq_st[i] <= L_RDY;
@@ -722,6 +728,7 @@ module lsu import ooo_pkg::*; (
       end
       if (cf) for (int i = 0; i < NSQ; i++) sq_tw[i] <= 0;
       for (int k = 0; k < NSTD; k++) if (sd_v[k]) begin sq_data[sd_sq[k][SQL-1:0]] <= sd_d[k]; sq_dv[sd_sq[k][SQL-1:0]] <= 1; end
+      for (int k = 0; k < NSTD; k++) if (si_v[k]) sq_di[si_sq[k][SQL-1:0]] <= 1;
 
       // allocation
       if (al_go) for (int d = 0; d < DW; d++) if (al_v[d]) begin
@@ -731,7 +738,9 @@ module lsu import ooo_pkg::*; (
           lq_v[i] <= 1; lq_st[i] <= L_ISSQ; lq_pc[i] <= al[d].pc; lq_size[i] <= 3'(al[d].msize); lq_vec[i] <= al[d].isv; lq_old[i] <= al[d].ps3; lq_uns[i] <= {al[d].fbox, al[d].muns};
           lq_rdv[i] <= al[d].rdv && !al[d].isv; lq_pd[i] <= al[d].pd; lq_rob[i] <= al[d].rob; lq_sqt[i] <= al[d].sq; lq_fwd[i] <= 0; lq_phys[i] <= 0;
         end
-        if (al[d].fu == FU_ST) begin sq_av[al[d].sq[SQL-1:0]] <= 0; sq_dv[al[d].sq[SQL-1:0]] <= 0; sq_tw[al[d].sq[SQL-1:0]] <= 0; end
+        if (al[d].fu == FU_ST) begin
+          sq_av[al[d].sq[SQL-1:0]] <= 0; sq_dv[al[d].sq[SQL-1:0]] <= 0; sq_di[al[d].sq[SQL-1:0]] <= 0; sq_tw[al[d].sq[SQL-1:0]] <= 0;
+        end
       end
 
       // commit

@@ -1,6 +1,6 @@
 # Baseline
 
-What the checks compare with. Recorded 2026-12-22 for the first RTL with a coherent L2; the cycles are rewritten whenever a change is meant to move them, last on 2026-12-25 for the changes under "Wider, and what was built instead" in SPEC.md. Every figure here is measured in simulation
+What the checks compare with. Recorded 2026-12-22 for the first RTL with a coherent L2; the cycles are rewritten whenever a change is meant to move them, last on 2026-12-26 for the changes under "Wider, and what was built instead" in SPEC.md. Every figure here is measured in simulation
 unless it is marked otherwise.
 
 | Check | Result | Compared by |
@@ -20,16 +20,16 @@ The memory model has a fixed latency of 100 cycles. Instruction counts differ sl
 | ai_decode | 255,469 | 208,199 | 1.23 | 219,861 | 1.16 | 265,621 | 0.96 |
 | ai_fp16 | 18,902 | 13,411 | 1.41 | 21,129 | 0.90 | 25,719 | 0.74 |
 | ai_fp32_blocked | 148,476 | 47,911 | 3.10 | 80,456 | 1.85 | 92,445 | 1.61 |
-| coremark | 477,421 | 165,385 | 2.89 | 195,753 | 2.44 | 232,061 | 2.06 |
-| interpreter | 393,111 | 319,727 | 1.23 | 340,554 | 1.15 | 365,378 | 1.08 |
-| matrix | 151,716 | 28,550 | 5.31 | 39,528 | 3.84 | 52,552 | 2.89 |
-| mem_chain | 409,749 | 2,250,730 | 0.18 | 2,244,402 | 0.18 | 2,275,656 | 0.18 |
-| mem_pages | 127,211 | 146,283 | 0.87 | 206,194 | 0.62 | 343,632 | 0.37 |
-| mem_random | 98,437 | 56,351 | 1.75 | 64,687 | 1.52 | 130,148 | 0.76 |
-| mem_stride | 65,686 | 58,569 | 1.12 | 58,437 | 1.12 | 113,007 | 0.58 |
+| coremark | 477,427 | 165,545 | 2.88 | 194,897 | 2.45 | 232,036 | 2.06 |
+| interpreter | 393,111 | 90,026 | 4.37 | 101,829 | 3.86 | 134,044 | 2.93 |
+| matrix | 151,716 | 28,586 | 5.31 | 39,528 | 3.84 | 52,552 | 2.89 |
+| mem_chain | 409,749 | 2,250,743 | 0.18 | 2,244,402 | 0.18 | 2,275,656 | 0.18 |
+| mem_pages | 127,211 | 146,183 | 0.87 | 206,194 | 0.62 | 343,632 | 0.37 |
+| mem_random | 98,437 | 56,296 | 1.75 | 64,687 | 1.52 | 130,148 | 0.76 |
+| mem_stride | 65,686 | 56,671 | 1.16 | 58,437 | 1.12 | 113,007 | 0.58 |
 | mem_triad | 1,179,787 | 269,173 | 4.38 | 349,883 | 3.37 | 439,534 | 2.68 |
 | sieve | 316,878 | 94,678 | 3.35 | 103,710 | 3.06 | 129,817 | 2.44 |
-| sort | 291,145 | 199,226 | 1.46 | 210,459 | 1.38 | 225,666 | 1.29 |
+| sort | 291,145 | 199,676 | 1.46 | 210,459 | 1.38 | 225,666 | 1.29 |
 | string_scan | 545,267 | 270,454 | 2.02 | 346,172 | 1.58 | 384,979 | 1.42 |
 | tree_search | 207,008 | 241,078 | 0.86 | 251,481 | 0.82 | 247,358 | 0.84 |
 
