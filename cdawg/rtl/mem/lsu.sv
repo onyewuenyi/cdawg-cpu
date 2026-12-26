@@ -30,6 +30,10 @@ module lsu import ooo_pkg::*; (
   output preg_t [NLD:0]      vl_p, vl_o,
   output vreg_t [NLD:0]      vl_d,
   output logic [NLD:0][15:0] vl_bm, vl_fm,
+  output preg_t [NLD-1:0]    ao_p,                  // old destination of the vector load that adds its address
+  input  logic [NLD-1:0]     ao_r,                  // it has been written, or will have been when this load's data is merged
+  output preg_t              ow_p,                  // the same for the oldest load that waits for its old destination
+  input  logic               ow_r,
   output logic [NLD:0]       mbn_v,                 // vector access that needs the serial unit: a fault, or not RAM
   output robid_t [NLD:0]     mbn_rob,
   input  logic [CW-1:0][SQL-1:0] cs_i,              // committing vector stores, for the checking model
@@ -122,7 +126,8 @@ module lsu import ooo_pkg::*; (
   output memw_t              mw                     // every write of this core's cache, as it happens
 );
   localparam logic [63:0] RAMBASE = 64'h8000_0000;
-  typedef enum logic [3:0] {L_ISSQ, L_INF, L_RDY, L_SQW, L_ADW, L_MSW, L_HEAD, L_DONE, L_TLBW, L_FULL} lst_t;  // L_FULL: every miss register is taken
+  // L_FULL: every miss register is taken; L_OLDW: see m_or
+  typedef enum logic [3:0] {L_ISSQ, L_INF, L_RDY, L_SQW, L_ADW, L_MSW, L_HEAD, L_DONE, L_TLBW, L_FULL, L_OLDW} lst_t;
 
   // ---------------------------------------------------------------- queues
   logic         lq_v [NLQ];
@@ -426,6 +431,22 @@ module lsu import ooo_pkg::*; (
   end
 
   lst_t  [NLD-1:0] m_st;
+  // A vector load is not made to wait for its old destination before it starts: most loads keep no byte of it.  One that
+  // does keep some, and finds the register not written yet, sleeps in the queue until it is (L_OLDW) and runs again.
+  logic  [NLD-1:0] m_or;                        // the old destination was ready a cycle ago, so it can be read a cycle from now
+  always_ff @(posedge clk) m_or <= ao_r;
+  always_comb for (int p = 0; p < NLD; p++) ao_p[p] = lq_old[ag[p].lq[LQL-1:0]];
+  logic            ow_v;
+  lqid_t           ow_i;
+  always_comb begin
+    ow_v = 0; ow_i = '0;
+    for (int k = NLQ-1; k >= 0; k--) begin
+      lqid_t i;
+      i = lq_head + lqid_t'(k);
+      if (lq_v[i[LQL-1:0]] && lq_st[i[LQL-1:0]] == L_OLDW) begin ow_v = 1; ow_i = i; end
+    end
+  end
+  assign ow_p = lq_old[ow_i[LQL-1:0]];
   logic  [NLD-1:0] m_fwd, m_cov, m_miss;
   sqid_t [NLD-1:0] m_src;
   vreg_t [NLD-1:0] m_d;
@@ -464,6 +485,8 @@ module lsu import ooo_pkg::*; (
         end else if (m_l[p].hit) m_d[p] = rd_d[p];
         else begin m_st[p] = L_MSW; m_miss[p] = 1; end
       end
+      if (m_st[p] == L_DONE && m1[p].v && m1[p].vec && !m_flt[p] && !m1[p].bad && !m_or[p]
+          && (lq_bm[m1[p].lq[LQL-1:0]] | lq_fm[m1[p].lq[LQL-1:0]]) != 16'hffff) m_st[p] = L_OLDW;
     end
 
   // ---------------------------------------------------------------- uncached accesses and atomics
@@ -666,6 +689,7 @@ module lsu import ooo_pkg::*; (
         endcase
         if (kill.valid && younger(lq_rob[i], kill.rob)) lq_v[i] <= 0;
       end
+      if (ow_v && ow_r) lq_st[ow_i[LQL-1:0]] <= L_RDY;
       for (int p = 0; p < NLD; p++) if (rp_v[p]) lq_st[rp_i[p][LQL-1:0]] <= L_INF;
 
       for (int p = 0; p < NLD; p++) if (rl_v[p] && rl[p].isv) begin

@@ -24,7 +24,7 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `valu`, `vmuls`, `vdot4`, `vperm`, `vmerge`, `vcrypto` | its parts: integer, multiply, dot product, permute and reduce, masking, crypto (Wally's `src/ieu/aes`) |
 | | `vfred` | floating-point sums |
 | | `vec`, `vfest` | serial engine for uncommon vector instructions; also holds the vector registers and vector CSRs |
-| `mem` | `lsu` | load and store pipes, load and store queues, miss registers, atomics, uncached accesses |
+| `mem` | `lsu` | load and store pipes, load and store queues, miss registers, atomics, uncached accesses; early lines for stores; vector loads that wait for their old destination |
 | | `dcache` | L1 data cache, 32 KiB, with write permission per line and an ordered queue for write-backs and answers to L2 |
 | | `mem_dep_pred`, `stride_prefetch` | loads that must wait for a store; prefetcher |
 | | `tlb`, `ptw` | first-level TLB; page walker with the second-level TLB |

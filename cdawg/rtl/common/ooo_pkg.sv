@@ -139,6 +139,7 @@ package ooo_pkg;
   localparam int NROB   = 1 << ROBL;
   localparam int NPR    = 1 << PRL;
   localparam int NVPR   = 1 << VPL;
+  localparam int VKL    = 6;           // log2 entries of the table of vector loads that keep bytes of their old destination
   localparam int NLQ    = 1 << LQL;
   localparam int NSQ    = 1 << SQL;
   localparam int NFTQ   = 1 << FTQL;

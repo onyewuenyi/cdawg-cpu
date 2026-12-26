@@ -147,11 +147,11 @@ limits the program. Big core, cycles, measured again on 2026-12-25 after the cha
 | Kernel | Scalar | Vector | Vector x4 | Limited by (best vector version, else scalar) |
 |---|---|---|---|---|
 | Prefill, int8 | 388,504 | 206,936 | 55,453; 21,584 with dot product | with dot product, branch prediction: 39% of slots |
-| Prefill, fp16 | 55,600 | 32,809 | 7,384 | vector registers: rename stops for one in 44% of slots |
+| Prefill, fp16 | 55,600 | 16,517 | 7,384 | vector registers: rename stops for one in 44% of slots |
 | Prefill, fp32, four tokens at once | 243,809 | - | 33,358 | by count, the two floating-point pipes: 8 pieces of multiply-add an iteration |
-| Decode, int8, 768 KiB | 1,152,177 | 745,433 | 250,854; 128,780 with dot product | a full vector scheduler (63% of slots); memory bus 29% busy |
-| Decode, fp32, 768 KiB | 371,062 | 210,191 | 118,142 | a full vector scheduler (52%), load queue (16%); memory bus 31% busy |
-| Attention over KV cache | 303,588 | 149,812 | 112,224 | store-data scheduler (31%), vector scheduler (20%); memory bus 31% busy |
+| Decode, int8, 768 KiB | 1,152,177 | 745,433 | 250,854; 83,035 with dot product | a full vector scheduler (37% of slots), load queue (14%); memory bus 45% busy |
+| Decode, fp32, 768 KiB | 371,062 | 109,748 | 82,374 | a full vector scheduler (33%), load queue (20%); memory bus 45% busy |
+| Attention over KV cache | 303,588 | 103,796 | 112,224 | the plain vector version: a full ROB (18% of slots); memory bus 33% busy |
 | Embedding lookup | 363,355 | 98,214 | 97,993 | store-data scheduler (64% of slots); 5 reads in flight, 32 possible |
 | Embedding lookup, 4K pages | 412,421 | 118,750 | 119,417 | address translation: a page walk is under way 64% of the time |
 | Tokenizer | 258,074 | - | - | branch prediction: 76% of slots |
@@ -163,6 +163,9 @@ attention 121,344 to 116,527, int8 decode 258,941 to 250,822; int8 decode with t
 kernels that sum into one register take half the time (fp16 prefill 108,031 to 55,600, fp32 decode 739,187 to 371,062, attention
 498,915 to 303,588), scalar int8 prefill and decode are 11% and 13% faster with the fifth ALU, the tokenizer and graph search 3%;
 fp16 prefill x4 7,711 to 7,384, attention x4 116,527 to 112,224, fp32 decode x4 1.8% slower, the other vector runs within 0.4%.
+Then the vector loads that no longer wait for their old destination (the last item built there): fp16 prefill vector 32,809 to
+16,517, fp32 decode vector 210,191 to 109,748 and x4 118,142 to 82,374, int8 decode with the dot product 128,780 to 83,035,
+attention vector 149,812 to 103,796; the other 22 runs identical.
 
 The first items below were built from an earlier version of this table. What each bought:
 
@@ -297,11 +300,11 @@ Built, each measured on top of the one before:
   Vector: the old destination of `vfmacc` and the like, the widening ones too. Matrix multiply 34,148 to 28,891, fp16 prefill
   13,964 to 13,412. On the AI table the scalar kernels that sum into one register take half the time: fp16 prefill 108,031 to
   55,601, fp32 decode 739,187 to 371,046, attention 498,915 to 303,555; fp16 prefill x4 7,711 to 7,384 and attention x4 116,527
-  to 112,224. The vector dot products that a compiler makes did not move: there each load still waits 4 cycles for the load
-  before it (see "Still to build: performance"). Cost: 489 more registers in each copy of the pipe (734 to 1,223: the product
+  to 112,224. The vector dot products that a compiler makes did not move: there each load still waited 4 cycles for the load
+  before it (the last item of this list removes that). Cost: 489 more registers in each copy of the pipe (734 to 1,223: the product
   crosses a stage where the operands did; 20 copies in the big core, 12 in the small one), a second wake-up bus for one operand
   in the floating-point and vector schedulers, and a 64-bit register for each scalar pipe. The addend's path into the adder
-  now starts at another pipe's result register; whether that fits a cycle is not known. `tb/fpsum.c` (`run_fpsum.sh`, in the
+  now starts at another pipe's result register; whether that fits a cycle is not known. `tb/fpsum.c` (`run_directed.sh`, in the
   smoke check and the regression) chains these sums in the orders the pipes can meet them, the scalar ones under the checking
   model and the vector ones against the scalar results and flags. Two faults put into the forwards on purpose were both caught
   by it.
@@ -315,12 +318,32 @@ Built, each measured on top of the one before:
   199,226, tree search 242,653 to 241,078; the sieve 0.3% slower. This reverses the choice recorded under "What the measurements
   say". The gain is still nearly all in one program and the tables' storage doubles; it is in because nothing else tried
   touches the mispredictions that cost that program half its slots. One line of `ooo_pkg` takes it back.
+- **A vector load does not wait for its old destination.** A compiler sets the tail-undisturbed policy for a whole reduction
+  loop, so each `vle32.v` in a dot product may have to keep part of the register it writes, and it used to wait for that
+  register: 4 cycles after the load before it. Nearly always the load fills the register and keeps nothing. It now starts as
+  soon as its address, length and mask are there. One that does keep bytes, and finds the register not written yet, sleeps in
+  the load queue until it is (`lsu`, `L_OLDW`) and runs again. A table of 64 bits by PC remembers which loads kept bytes;
+  those wait as before, but are woken when the load that writes the register reads its own registers, so they follow it after
+  2 cycles and not 4. The compiler's fp32 dot product goes from 4.3 cycles an iteration to 2.15 (measured with the loop
+  alone). On the AI table: fp16 prefill vector 32,809 to 16,517, fp32 decode vector 210,191 to 109,748 and x4 118,142 to
+  82,374, int8 decode with the dot product 128,780 to 83,035, attention vector 149,812 to 103,796, the other 22 runs
+  identical. Of the 15 benchmarks only fp32 decode moves: 243,970 to 208,199 (mid-size 257,496 to 219,861, small 278,041 to
+  265,621). On the big core its slots lost to a full vector scheduler fall from 52% to 33% of a measured region that is itself
+  30% shorter (`+stats`); the load queue (16% to 20%) and the wrong path (18% to 26%) take the larger shares of what is left.
+  A trial with the sleep in the load queue but without the table made fp16 prefill vector 22% slower (40,133): its loads fill
+  half a register, and each took the slow way. Cost: the 64-bit table, a second wake-up bus in the memory scheduler, one more
+  state in the load queue and three reads of the register-ready bits, two of them in the address stage; whether those fit a
+  cycle is not known. `tb/vkeep.c` (`run_directed.sh`, with `tb/fpsum.c`) loads into registers that are still being computed,
+  with every width, group size, policy, mask and length, and compares every byte. Three faults put in on purpose were caught
+  by it: never waiting, waiting one cycle too short, and never waking. It also found a fault that was there before: a masked
+  load of no elements under the tail-agnostic policy filled its destination with ones, where nothing may be written. That is
+  corrected.
 
 All of it together (cycles, whole programs; [docs/baseline.md](docs/baseline.md) has the three cores in full):
 
 | Program | Big, before | Big, now | Change | Mid-size | Small |
 |---|---|---|---|---|---|
-| fp32 decode | 354,489 | 243,970 | -31.2% | -30.8% | -24.1% |
+| fp32 decode | 354,489 | 208,199 | -41.3% | -40.9% | -27.5% |
 | fp16 prefill | 14,956 | 13,411 | -10.3% | -4.6% | -1.2% |
 | fp32 prefill in blocks | 62,382 | 47,911 | -23.2% | -15.3% | -9.3% |
 | CoreMark | 169,657 | 165,385 | -2.5% | -0.1% | -0.2% |
@@ -549,10 +572,13 @@ fix could recover, not a forecast. Best first; none is started.
       branch checkpoints until a checkpoint was returned when its branch had executed, on 2026-12-25; that gained strided loads
       1.2%. Strided loads now lose 80% of slots with nothing to rename, which fits a full fetch target queue of 64; not separated.)
 
-- [ ] Let a vector load start before its old destination is ready: it is needed only when the data is merged. Under the
-      tail-undisturbed policy, which compilers set for a whole reduction loop, every load of a dot product waits 4 cycles for the
-      load before it. The multiply-add's addend now follows itself after 2 cycles ("Wider, and what was built instead"), so the
-      loads alone hold the dot product at 4.3 cycles an iteration; without that wait it should go towards 2 (estimate).
+- [x] Let a vector load start before its old destination is ready (2026-12-25, see "Wider, and what was built instead").
+- [ ] The same for the vector pipes. Under the tail-undisturbed policy an operation that writes its whole register still waits
+      for the old one: a loop of two loads and a `vfmul` takes 4.0 cycles an iteration, and 2.15 with `vfmacc` in its place,
+      whose wait is real (measured with the loop alone). The pipe would have to know, when it is woken, that the length is the
+      whole register.
+- [ ] `vfadd.vv v1, v1, v2` follows itself after 4 cycles: of the vector operations only the multiply-adds take their sum
+      late (measured: 8,003 cycles for 2,000 of them, 4,004 for `vfmacc`).
 - [ ] Rebuild the L1 stride prefetcher's training on purpose. int8 decode with the dot product lost 14% to the 256 vector
       registers, and fp32 decode loses 28% to a third load pipe: in both, more loads of one instruction train the table in one
       cycle. Two simple repairs made it worse ("Wider, and what was built instead"). To try: train in program order, and keep a
@@ -573,10 +599,10 @@ micro-op cache, value prediction, bigger schedulers and simple memory renaming.
 ## Order of work
 
 1. Done: boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. The branch study and the vector load that does not wait for its old destination, then the rest of "Still to build:
-   performance". More fusion (pairs with the same destination, compare-branch). (Move elimination, load-address fusion, two taken
-   branches per cycle, the AI table's first items, early lines for stores, the fifth ALU and the sum that follows itself after 2
-   cycles are done; 8-wide and a micro-op cache wait for a program that needs them.)
+2. The branch study, then the rest of "Still to build: performance". More fusion (pairs with the same destination,
+   compare-branch). (Move elimination, load-address fusion, two taken branches per cycle, the AI table's first items, early
+   lines for stores, the fifth ALU, the sum that follows itself after 2 cycles and the vector load that does not wait for its
+   old destination are done; 8-wide and a micro-op cache wait for a program that needs them.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)
 5. (Done: an L2 shared by 4 coherent cores, of two or three sizes together.) Next: a cache between L1D and L2, ECC, and Linux on four big cores.

@@ -169,6 +169,8 @@ module core import ooo_pkg::*; import cvw::*; (
   preg_t [NW-1:0]       wk_p;
   logic  [DW-1:0]       ev_i, ev_m, ev_s, ev_f, ev_v;
   logic  [DW-1:0][NSRC-1:0] er, em, es;
+  logic [(1 << VKL)-1:0] vk_need;         // by pc: the last vector load here kept bytes of its old destination
+  function automatic logic [VKL-1:0] vk_h(input xlen_t pc); return pc[VKL:1] ^ pc[2*VKL:VKL+1]; endfunction
   preg_t [DW-1:0][NSRC-1:0] rs_t;
   logic  [DW-1:0][NVX-1:0] ep_v;
   logic  [DW-1:0][NFP:0]  ep_f;
@@ -196,6 +198,9 @@ module core import ooo_pkg::*; import cvw::*; (
       um[i] = ru[i]; um[i].ps2 = '0;                          // the address half of a memory operation
       us[i] = ru[i]; us[i].ps1 = ru[i].ps2; us[i].ps2 = '0;   // the data half of a store
       em[i] = er[i]; em[i][1] = 1; es[i] = '1; es[i][0] = er[i][1];
+      // a vector load starts without its old destination unless the last load at its place kept bytes of it; the load queue
+      // holds one that does and was not expected to
+      if (ru[i].fu == FU_LD && ru[i].isv && !vk_need[vk_h(ru[i].pc)]) em[i][2] = 1;
       ev_v[i] = ren_go && dqv[i] && ru[i].fu == FU_V;
       ep_v[i] = ru[i].op == 6'(VO_ALU) ? NVX'((1 << NVX) - 1) : ru[i].op == 6'(VO_FRED) ? NVX'(1) : ru[i].op == 6'(VO_FP) ? NVX'((1 << NVFP) - 1) : NVX'(1 << (NVX-1));
     end
@@ -226,7 +231,12 @@ module core import ooo_pkg::*; import cvw::*; (
     .enq_ports(bi_p), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, {NALU{1'b1}}}), .iss_v(is_v), .iss(is_u));
   dispatch_buf #(.N(DBM), .NP(NLD+1), .NW(NW), .NS(5)) dbm(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_m), .in(um), .in_r(em), .in_ports(ep_m), .ready(iqm_rdy), .prdy,
     .wk_v, .wk_p, .out_v(bm_v), .out(bm_u), .out_r(bm_r), .out_ports(bm_p), .take(bm_t));
-  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW), .NS(5)) iqm(.clk, .rst, .want(bm_v), .take(bm_t), .flush_all(cf), .kill, .enq(bm_u), .enq_r(bm_r),
+  // A vector load that keeps bytes of its old destination can follow the load that writes it two cycles later, not four: it is
+  // woken for that register alone when the other load reads its registers.  If that load then misses, the load queue holds this one.
+  logic [DW-1:0][4:0] bm_l;
+  logic [NLD-1:0]     me_v;  preg_t [NLD-1:0] me_p;
+  always_comb for (int e = 0; e < DW; e++) bm_l[e] = bm_u[e].fu == FU_LD && bm_u[e].isv ? 5'b00100 : 5'b0;
+  iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW), .NS(5), .NE(NLD)) iqm(.clk, .rst, .want(bm_v), .take(bm_t), .flush_all(cf), .kill, .enq(bm_u), .enq_r(bm_r), .ew_v(me_v), .ew_p(me_p), .enq_l(bm_l),
     .enq_ports(bm_p), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(~ld_block), .iss_v(ms_v), .iss(ms_u));
   dispatch_buf #(.N(DBS), .NP(NSTD), .NW(NW), .NS(1)) dbs(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_s), .in(us), .in_r(es), .in_ports(ep_s), .ready(iqs_rdy), .prdy,
     .wk_v, .wk_p, .out_v(bs_v), .out(bs_u), .out_r(bs_r), .out_ports(bs_p), .take(bs_t));
@@ -387,11 +397,16 @@ module core import ooo_pkg::*; import cvw::*; (
       for (int b = 0; b < 16; b++) begin
         e = (8'(rm[p].vk) << (3'd4 - 3'(w))) + (8'(b) >> w);
         mb[p][b] = whole || (e < rv[VRP+2*NVX+p][7:0] && (rm[p].instr[25] || vrv[4*NVX+p][e[6:0]]));
-        mf[p][b] = e >= rv[VRP+2*NVX+p][7:0] ? rm[p].vta : rm[p].vma;
+        // with vl = 0 nothing is written, the tail included
+        mf[p][b] = rv[VRP+2*NVX+p][7:0] != 0 && (e >= rv[VRP+2*NVX+p][7:0] ? rm[p].vta : rm[p].vma);
         if (mb[p][b]) mz[p] = b > 7 ? 3'd4 : b > 3 ? 3'd3 : b > 1 ? 3'd2 : 3'(b);
       end
       mbad[p] = !whole && rm[p].vnold && rv[VRP+2*NVX+p][7:0] == 0;       // nothing may be written, and the old value was not kept
     end
+  always_comb for (int p = 0; p < NLD; p++) begin me_v[p] = rm_v[p] && rm[p].isv; me_p[p] = rm[p].pd; end
+  always_ff @(posedge clk)
+    if (rst) vk_need <= '0;
+    else for (int p = 0; p < NLD; p++) if (rm_v[p] && rm[p].isv) vk_need[vk_h(rm[p].pc)] <= (mb[p] | mf[p]) != 16'hffff;
 
   // ------------------------------------------------------------------ execute
   logic [NALU-1:0] ex_taken;
@@ -492,7 +507,10 @@ module core import ooo_pkg::*; import cvw::*; (
     for (int p = 0; p < NSTD; p++) begin sd_v[p] = rs_v[p] && !dead(rs[p].rob); sd_sq[p] = rs[p].sq; sd_d[p] = rs[p].ps1[PRL] ? vrv[4*NVX+2*(NLD+1)+p] : 128'(rv[2*NI+NLD+1+p]); end
     al_v = dqv;
   end
-  lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .lw_v, .sq_tail,
+  preg_t [NLD-1:0] ao_p;  logic [NLD-1:0] ao_r;  preg_t ow_p;  logic ow_r;
+  // ready for a cycle already: the value is in the register file by the time the load merges it, two cycles on
+  always_comb begin for (int p = 0; p < NLD; p++) ao_r[p] = prdy[ao_p[p]]; ow_r = prdy[ow_p]; end
+  lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .lw_v, .sq_tail, .ao_p, .ao_r, .ow_p, .ow_r,
     .rl_v(rm_v[NLD-1:0]), .rl(rm[NLD-1:0]), .rl_a(rv[2*NI +: NLD]), .rl_x(rv[VRP+2*NVX +: NLD]), .rs_v(rm_v[NLD]), .rs(rm[NLD]), .rs_a(rv[2*NI+NLD]),
     .rl_bm(mb), .rl_fm(mf), .rl_sz(mz), .rl_bad(mbad), .vl_v, .vl_p, .vl_o, .vl_d, .vl_bm, .vl_fm, .mbn_v, .mbn_rob,
     .cs_i, .cs_a(tr_vsl), .cs_l(tr_vsp), .cs_d(tr_vsq), .cs_m(tr_vsm),

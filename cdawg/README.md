@@ -26,7 +26,7 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 | Execute | 5 ALU (4 on the mid-size and small cores; 2 branch, 1 multiply) + divide, 2 loads (a load does the add or shift-and-add before it itself, if they are renamed together), 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles; the sum of a multiply-add, add or subtract reaches the next one that adds to it after 2) + divide/square root, built from Wally's FPU units |
 | Vector | renamed and out of order: 256 physical registers of 128 bits, 2 pipes, a register group split into 128-bit pieces at decode. Both pipes: integer and logic (2 cycles), floating point of 16, 32 and 64 bits with widening, narrowing and conversions (4). One of them: permutes (2), multiply, int8 dot product, reductions and crypto (4). Floating-point sums over a vector: a unit of its own, in element order, four at a time, one element each per 4 cycles. 16-byte loads and stores use the scalar memory ports |
 | Vector, uncommon | strided, indexed, segment and fault-only-first memory; divide and square root; fixed point: one at a time at the head of the reorder buffer, one element per cycle |
-| Memory | speculative loads with violation detection, store forwarding; a load that has collided waits for that store only, and stops waiting when it proves needless; a store asks for the line it will write as soon as its address is known, not when it is the oldest |
+| Memory | speculative loads with violation detection, store forwarding; a load that has collided waits for that store only, and stops waiting when it proves needless; a store asks for the line it will write as soon as its address is known, not when it is the oldest; a vector load starts without the old value of its destination and waits for it only if it keeps bytes of it |
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, hardware page walker with 4 data walks and 1 instruction walk under way at once. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
 | L1D | 32 KiB 8-way, 32 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
@@ -53,7 +53,7 @@ Which file holds what: [docs/fub_map.md](docs/fub_map.md).
     ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail, one instruction at a time
     GEN=vflow ./run_vrandom.sh ...        # the same with dense code: loops, mispredicted branches, overlapping stores, faults
     ./run_vdot.sh                # the draft dot-product instructions against plain C
-    ./run_fpsum.sh               # sums that add to themselves, scalar and vector, in the orders the pipes can meet them
+    ./run_directed.sh            # directed tests: sums that add to themselves; vector loads that keep part of their old register
     bench/run_vec.sh             # six loops, scalar against vector
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan

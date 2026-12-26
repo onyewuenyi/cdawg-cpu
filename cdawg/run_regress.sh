@@ -20,7 +20,7 @@ SIM=$T/mid JOBS=2 part arch-mid ./run_tests.sh I M F D V Zvfh Zvfhmin Zba Zbb Zb
   SIM=$T/mid GEN=vflow part vflow-mid ./run_vrandom.sh $((s + 600)) 40 60
   SIM=$T/big part vrand-big ./run_vrandom.sh $((s + 400)) 20 60
   part vdot-big ./run_vdot.sh "$T/big"; part vdot-small ./run_vdot.sh "$T/small"; part vdot-mid ./run_vdot.sh "$T/mid"
-  part fpsum-big ./run_fpsum.sh "$T/big"; part fpsum-small ./run_fpsum.sh "$T/small"; part fpsum-mid ./run_fpsum.sh "$T/mid"
+  part directed-big ./run_directed.sh "$T/big"; part directed-small ./run_directed.sh "$T/small"; part directed-mid ./run_directed.sh "$T/mid"
   SIM=$T/quad part four-cores ./run_mp.sh "$s" 10; SIM=$T/mixed part big-and-small ./run_mp.sh "$s" 10; SIM=$T/three part three-sizes ./run_mp.sh "$s" 10
   part cycles ./run_cycles.sh "$T/big" "$T/small" "$T/mid"; } &
 wait

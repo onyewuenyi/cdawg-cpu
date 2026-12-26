@@ -6,7 +6,7 @@ unless it is marked otherwise.
 | Check | Result | Compared by |
 |---|---|---|
 | Architecture tests, big core | 4,591 of 4,591 pass in 90 suites ([list](baseline_suites.txt)) | `make -C cdawg regress` |
-| Lint, the three cores, one and four of them, and builds of two and three sizes | 3 known messages ([list](lint_known.txt)) | `make -C cdawg lint` |
+| Lint, the three cores, one and four of them, and builds of two and three sizes | 2 known messages ([list](lint_known.txt)) | `make -C cdawg lint` |
 | Cycles and instructions | below ([list](baseline_cycles.txt)) | `make -C cdawg cycles` |
 | Area, timing, power | unavailable: no synthesis library or power tool is installed ([EDA.md](../EDA.md)) | - |
 
@@ -17,7 +17,7 @@ The memory model has a fixed latency of 100 cycles. Instruction counts differ sl
 
 | Program | Instructions (big) | Cycles, big | IPC, big | Cycles, mid | IPC, mid | Cycles, small | IPC, small |
 |---|---|---|---|---|---|---|---|
-| ai_decode | 255,485 | 243,970 | 1.05 | 257,496 | 0.99 | 278,041 | 0.92 |
+| ai_decode | 255,469 | 208,199 | 1.23 | 219,861 | 1.16 | 265,621 | 0.96 |
 | ai_fp16 | 18,902 | 13,411 | 1.41 | 21,129 | 0.90 | 25,719 | 0.74 |
 | ai_fp32_blocked | 148,476 | 47,911 | 3.10 | 80,456 | 1.85 | 92,445 | 1.61 |
 | coremark | 477,421 | 165,385 | 2.89 | 195,753 | 2.44 | 232,061 | 2.06 |

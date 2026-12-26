@@ -10,11 +10,11 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 |---|---|---|
 | `make -C cdawg` | build the big core (`small`, `mid`: the other two sizes) | about 1 minute, less when little changed |
 | `make -C cdawg lint` | Verilator lint of the three cores, alone, in fours and in builds of two and three sizes; prints FILE:LINE of new messages only | 2 minutes, nearly all of it for four big cores |
-| `make -C cdawg smoke` | architecture-test sample, random programs and the test of sums, big core | 30 s, plus the build |
+| `make -C cdawg smoke` | architecture-test sample, random programs and the directed tests (`run_directed.sh`), big core | 1.5 minutes, plus the build |
 | `make -C cdawg mp` | four small cores, then two big and two small, then one big, one mid-size and two small: ordering, atomics, locks, shared lines, with every load and store checked | 1 minute each, plus the builds |
 | `make -C cdawg cycles` | 15 benchmarks on the three cores, compared with the baseline | 1.5 minutes |
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
-| `make -C cdawg regress` | everything, the three cores, four small ones, and the builds of two and three sizes | 15 minutes before the mid-size core was added; the one run since took 52 beside other work, so expect 20 to 50. Less when repeated with an unchanged simulator. Run it in the background |
+| `make -C cdawg regress` | everything, the three cores, four small ones, and the builds of two and three sizes | about 30 minutes (29 and 33 in the last two runs, 52 beside other work), less when repeated with an unchanged simulator. Run it in the background |
 
 Linux: `cdawg/linux/build_image.sh` (Docker, 2 minutes, once), then `cdawg/run_linux.sh linux/image` (5 to 8 minutes; `CMD=workload` in front: a stress test and CoreMark too; `test`: the boot path only, seconds). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
 An architecture test that this same simulator has already passed is skipped and counted as "skipped: passed earlier"; any change to the
@@ -71,6 +71,8 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 - The checking model does not cover vector results, traps or CSR reads. The architecture tests and `run_vrandom.sh` do.
 - Sail is the reference for vector sums, so floating-point reductions add in element order.
 - `vdot4*` is a draft and off until bit 0 of CSR 0x7c0 is set. Only `run_vdot.sh` tests it.
+- `vsetvl` with the type in a register runs alone, so a test that needs vector instructions to overlap must use `vsetvli`:
+  the first `tb/vkeep.c` passed three planted faults because of it. Plant a fault to see that a new test reaches its target.
 - The L1 stride prefetcher works by accident of how it is trained: training it in order, or asking for a line once, made fp32
   decode 48% and 62% slower (SPEC.md, "Wider, and what was built instead"). Measure any change to it or to the number of load pipes.
 - The number of ALUs (`NALU`) is a size of each core; the other pipe counts are not, and a third load pipe confuses that prefetcher.
