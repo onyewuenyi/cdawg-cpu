@@ -144,7 +144,8 @@ module core import ooo_pkg::*; import cvw::*; (
   rstat_t [CW-1:0] cr;
   logic [CW-1:0]  cv;                      // committing
   logic [3:0]     nc, nbr;
-  rename ren(.clk, .rst, .dqv, .dq, .rid, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .xr_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .nbr, .amt,
+  logic [1:0]     bq_v;  ckid_t [1:0] bq_ck;     // branches that execute, which only the first two pipes do; their checkpoints
+  rename ren(.clk, .rst, .dqv, .dq, .rid, .ru, .rk, .kc_v, .kc_p, .kc_d, .ren_go, .regs_ok, .ck_ok, .xr_ok, .lq_tail, .sq_tail, .cf, .kill, .brd_ck, .bq_v, .bq_ck, .ck_vt, .lq_head, .sq_cp, .cv, .cw, .amt,
              .rob_empty(rob_head == rob_tail));
 
   logic           iqi_rdy, iqm_rdy, iqs_rdy, iqf_rdy, iqv_rdy;
@@ -158,7 +159,7 @@ module core import ooo_pkg::*; import cvw::*; (
                   && iqi_rdy && iqm_rdy && iqs_rdy && iqf_rdy;
 
   // ------------------------------------------------------------------ wakeup and issue
-  localparam int NI = 5;                   // ALU0/BR ALU1/BR ALU2 ALU3/MUL DIV
+  localparam int NI = NALU + 1;            // integer ports: the ALUs (0 and 1 also resolve branches, the last multiplies), then the divider
   localparam int NWX = NALU + 1 + 1 + (NLD + 1) + NFP + 1 + 1;
   localparam int NWS = NWX + NVX;          // ports that can wake scalar registers come first
   localparam int NW = NWS + NVX + NLD + 1 + 1;
@@ -187,16 +188,16 @@ module core import ooo_pkg::*; import cvw::*; (
       ev_i[i] = ren_go && dqv[i] && ru[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV};
       ev_m[i] = ren_go && dqv[i] && ru[i].fu inside {FU_LD, FU_ST};
       ev_s[i] = ren_go && dqv[i] && ru[i].fu == FU_ST;
-      ep_i[i] = ru[i].fu == FU_BR ? 5'b00011 : ru[i].fu == FU_MUL ? 5'b01000 : ru[i].fu == FU_DIV ? 5'b10000 : 5'b01111;
-      ep_m[i] = ru[i].fu == FU_ST ? 3'b100 : 3'b011;
+      ep_i[i] = ru[i].fu == FU_BR ? NI'(3) : ru[i].fu == FU_MUL ? NI'(1 << (NALU-1)) : ru[i].fu == FU_DIV ? NI'(1 << NALU) : NI'((1 << NALU) - 1);
+      ep_m[i] = ru[i].fu == FU_ST ? (NLD+1)'(1 << NLD) : (NLD+1)'((1 << NLD) - 1);
       ep_s[i] = '1;
       ev_f[i] = ren_go && dqv[i] && ru[i].fu inside {FU_FP, FU_FDIV};
-      ep_f[i] = ru[i].fu == FU_FDIV ? 3'b100 : 3'b011;
+      ep_f[i] = ru[i].fu == FU_FDIV ? (NFP+1)'(1 << NFP) : (NFP+1)'((1 << NFP) - 1);
       um[i] = ru[i]; um[i].ps2 = '0;                          // the address half of a memory operation
       us[i] = ru[i]; us[i].ps1 = ru[i].ps2; us[i].ps2 = '0;   // the data half of a store
       em[i] = er[i]; em[i][1] = 1; es[i] = '1; es[i][0] = er[i][1];
       ev_v[i] = ren_go && dqv[i] && ru[i].fu == FU_V;
-      ep_v[i] = ru[i].op == 6'(VO_ALU) ? 2'b11 : ru[i].op == 6'(VO_FRED) ? 2'b01 : ru[i].op == 6'(VO_FP) ? 2'((1 << NVFP) - 1) : 2'b10;
+      ep_v[i] = ru[i].op == 6'(VO_ALU) ? NVX'((1 << NVX) - 1) : ru[i].op == 6'(VO_FRED) ? NVX'(1) : ru[i].op == 6'(VO_FP) ? NVX'((1 << NVFP) - 1) : NVX'(1 << (NVX-1));
     end
 
   // each scheduler is offered the oldest instructions of its kind, waiting or just renamed, and takes those it has room for
@@ -222,7 +223,7 @@ module core import ooo_pkg::*; import cvw::*; (
   dispatch_buf #(.N(DBI), .NP(NI), .NW(NWS)) dbi(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_i), .in(ru), .in_r(er), .in_ports(ep_i), .ready(iqi_rdy), .prdy,
     .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .out_v(bi_v), .out(bi_u), .out_r(bi_r), .out_ports(bi_p), .take(bi_t));
   iq_split #(.N(QINT), .NP(NI), .NW(NWS)) iqi(.clk, .rst, .want(bi_v), .take(bi_t), .flush_all(cf), .kill, .enq(bi_u), .enq_r(bi_r),
-    .enq_ports(bi_p), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, 4'b1111}), .iss_v(is_v), .iss(is_u));
+    .enq_ports(bi_p), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({div_ok, {NALU{1'b1}}}), .iss_v(is_v), .iss(is_u));
   dispatch_buf #(.N(DBM), .NP(NLD+1), .NW(NW), .NS(5)) dbm(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_m), .in(um), .in_r(em), .in_ports(ep_m), .ready(iqm_rdy), .prdy,
     .wk_v, .wk_p, .out_v(bm_v), .out(bm_u), .out_r(bm_r), .out_ports(bm_p), .take(bm_t));
   iq_split #(.N(QMEM), .NP(NLD+1), .NW(NW), .NS(5)) iqm(.clk, .rst, .want(bm_v), .take(bm_t), .flush_all(cf), .kill, .enq(bm_u), .enq_r(bm_r),
@@ -238,8 +239,12 @@ module core import ooo_pkg::*; import cvw::*; (
   dispatch_buf #(.N(DBF), .NP(NFP+1), .NW(NWS)) dbf(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_f), .in(ru), .in_r(er), .in_ports(ep_f), .ready(iqf_rdy), .prdy,
     .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .out_v(bf_v), .out(bf_u), .out_r(bf_r), .out_ports(bf_p), .take(bf_t));
   assign bf_t = fit(bf_v, iqf_room);
-  iq #(.N(QFP), .NP(NFP+1), .NW(NWS)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(bf_t), .enq(bf_u), .enq_r(bf_r),
-    .enq_ports(bf_p), .ready(), .room(iqf_room), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
+  // The same for scalar sums: the source that is added (flate) is woken for when the operation that writes it reads its operands
+  logic [NFP-1:0]     fe_v;  preg_t [NFP-1:0] fe_p;
+  logic [DW-1:0][2:0] bf_l;
+  always_comb for (int e = 0; e < DW; e++) bf_l[e] = flate(bf_u[e]) == 2'd3 ? 3'b100 : flate(bf_u[e]) == 2'd2 ? 3'b010 : 3'b0;
+  iq #(.N(QFP), .NP(NFP+1), .NW(NWS), .NE(NFP)) iqf(.clk, .rst, .flush_all(cf), .kill, .enq_v(bf_t), .enq(bf_u), .enq_r(bf_r),
+    .enq_ports(bf_p), .ready(), .room(iqf_room), .wk_v(wk_v[NWS-1:0]), .wk_p(wk_p[NWS-1:0]), .ew_v(fe_v), .ew_p(fe_p), .enq_l(bf_l), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok({fdiv_ok, 2'b11}), .iss_v(fs_v), .iss(fs_u));
 
   logic [NVX-1:0]   gs_v;  uop_t [NVX-1:0]  gs_u;
   logic             isfr;                    // pipe 0 reads the operands of a floating-point reduction
@@ -247,8 +252,15 @@ module core import ooo_pkg::*; import cvw::*; (
   dispatch_buf #(.N(DBV), .NP(NVX), .NW(NW), .NS(5)) dbv(.clk, .rst, .flush_all(cf), .kill, .in_v(ev_v), .in(ru), .in_r(er), .in_ports(ep_v), .ready(iqv_rdy), .prdy,
     .wk_v, .wk_p, .out_v(bv_v), .out(bv_u), .out_r(bv_r), .out_ports(bv_p), .take(bv_t));
   assign bv_t = fit(bv_v, iqv_room);
-  iq #(.N(QV), .NP(NVX), .NW(NW), .NS(5)) iqv(.clk, .rst, .flush_all(cf), .kill, .enq_v(bv_t), .enq(bv_u), .enq_r(bv_r),
-    .enq_ports(bv_p), .ready(), .room(iqv_room), .wk_v, .wk_p, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1), .hold(3'(isfr) + fr_n >= 3'd4), .iss_v(gs_v), .iss(gs_u));
+  // A multiply-add that adds to its old destination needs that only in V2 (vlate).  The scheduler wakes it for that operand two
+  // cycles early, when the operation that writes it reads its own operands.  If it is then two cycles behind that operation, its V2
+  // takes the value straight from the other's V4; if three, its V1 does; later than that it has read the value like any other.
+  logic [NVX-1:0]     ew_v, lo_v, ld_v;  preg_t [NVX-1:0] ew_p;  vreg_t [NVX-1:0] lo, ld;
+  logic [DW-1:0][4:0] bv_l;
+  always_comb for (int e = 0; e < DW; e++) bv_l[e] = vlate(bv_u[e]) ? 5'b00100 : 5'b0;          // the old destination is the third source
+  iq #(.N(QV), .NP(NVX), .NW(NW), .NS(5), .NE(NVX)) iqv(.clk, .rst, .flush_all(cf), .kill, .enq_v(bv_t), .enq(bv_u), .enq_r(bv_r),
+    .enq_ports(bv_p), .ready(), .room(iqv_room), .wk_v, .wk_p, .ew_v, .ew_p, .enq_l(bv_l), .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok('1),
+    .hold(3'(isfr) + fr_n >= 3'd4), .iss_v(gs_v), .iss(gs_u));
 
   function automatic logic dead(input robid_t r); return cf || (kill.valid && younger(r, kill.rob)); endfunction
 
@@ -347,9 +359,19 @@ module core import ooo_pkg::*; import cvw::*; (
       for (int b = 0; b < 16; b++) vwd[2*NVX+p][8*b +: 8] = vl_bm[p][b] ? vl_d[p][8*b +: 8] : vl_fm[p][b] ? 8'hff : vrd[4*NVX+NLD+1+p][8*b +: 8];
     end
   end
+  always_comb
+    for (int p = 0; p < NVX; p++) begin
+      // not a reduction: it leaves pipe 0 here, and its result comes from elsewhere and later
+      ew_v[p] = g_v[p][0] && g[p][0].rdv && vlong(g[p][0]) && !(p == 0 && isfr); ew_p[p] = g[p][0].pd;
+      lo_v[p] = 0; lo[p] = '0; ld_v[p] = 0; ld[p] = '0;
+      for (int q = 0; q < NVX; q++) if (g_v[q][4] && g[q][4].rdv && vlong(g[q][4])) begin
+        if (g_v[p][1] && vlate(g[p][1]) && g[q][4].pd == g[p][1].ps3) begin lo_v[p] = 1; lo[p] = vy4[q]; end
+        if (g_v[p][2] && vlate(g[p][2]) && g[q][4].pd == g[p][2].ps3) begin ld_v[p] = 1; ld[p] = vy4[q]; end
+      end
+    end
   for (genvar p = 0; p < NVX; p++) begin : vps
     vpipe #(.FP(p < NVFP), .MX(p == NVX-1)) vp(.clk, .rst, .frm, .v(g_v[p][0]), .u(g[p][0]), .s1(vrv[4*p]), .s2(vrv[4*p+1]), .od(vrv[4*p+2]), .v0(vrv[4*p+3]),
-      .x(rv[VRP+2*p]), .vl(rv[VRP+2*p+1][7:0]), .bnc(vbnc[p]), .y2(vy2[p]), .xo(vxo[p]), .y4(vy4[p]), .fl4(vfl4[p]));
+      .x(rv[VRP+2*p]), .vl(rv[VRP+2*p+1][7:0]), .lo_v(lo_v[p]), .lo(lo[p]), .ld_v(ld_v[p]), .ld(ld[p]), .bnc(vbnc[p]), .y2(vy2[p]), .xo(vxo[p]), .y4(vy4[p]), .fl4(vfl4[p]));
   end
   // floating-point reductions
   logic       fr_done;  uop_t fr_u;  vreg_t fr_y;  logic [4:0] fr_fl;
@@ -381,18 +403,18 @@ module core import ooo_pkg::*; import cvw::*; (
   for (genvar p = 0; p < NALU; p++) begin : alus
     alu a(.u(ex[p]), .a(ex_a[p]), .b(ex_b[p]), .y(ex_y[p]), .taken(ex_taken[p]), .tgt(ex_tgt[p]));
   end
-  mulpipe mul(.clk, .op(ex[3].op[4:0]), .w(ex[3].w), .a(ex_a[3]), .b(ex_b[3]), .y(m3_y));
-  wire ex_mul = ex_v[3] && ex[3].fu == FU_MUL;
+  mulpipe mul(.clk, .op(ex[NALU-1].op[4:0]), .w(ex[NALU-1].w), .a(ex_a[NALU-1]), .b(ex_b[NALU-1]), .y(m3_y));
+  wire ex_mul = ex_v[NALU-1] && ex[NALU-1].fu == FU_MUL;
   always_ff @(posedge clk) begin
-    m2_v <= ex_mul && !dead(ex[3].rob) && !rst; m2 <= ex[3];
+    m2_v <= ex_mul && !dead(ex[NALU-1].rob) && !rst; m2 <= ex[NALU-1];
     m3_v <= m2_v && !dead(m2.rob) && !rst;      m3 <= m2;
   end
   uop_t  divu; xlen_t div_y; logic div_busy, div_done, div_kill;
   assign div_kill = cf || (kill.valid && younger(divu.rob, kill.rob));
-  assign div_ok = !div_busy && !rr_v[4] && !ex_v[4];
-  divider div(.clk, .rst, .start(ex_v[4] && !dead(ex[4].rob)), .kill(div_kill && div_busy), .op(ex[4].op[4:0]), .w(ex[4].w),
-              .a(ex_a[4]), .b(ex_b[4]), .busy(div_busy), .done(div_done), .ack(1'b1), .y(div_y));
-  always_ff @(posedge clk) if (ex_v[4]) divu <= ex[4];
+  assign div_ok = !div_busy && !rr_v[NALU] && !ex_v[NALU];
+  divider div(.clk, .rst, .start(ex_v[NALU] && !dead(ex[NALU].rob)), .kill(div_kill && div_busy), .op(ex[NALU].op[4:0]), .w(ex[NALU].w),
+              .a(ex_a[NALU]), .b(ex_b[NALU]), .busy(div_busy), .done(div_done), .ack(1'b1), .y(div_y));
+  always_ff @(posedge clk) if (ex_v[NALU]) divu <= ex[NALU];
 
   // floating point
   always_ff @(posedge clk) begin
@@ -406,9 +428,25 @@ module core import ooo_pkg::*; import cvw::*; (
       f4_v[p] <= f3_v[p] && !dead(f3[p].rob) && !rst; f4[p] <= f3[p];
     end
   end
+  // A sum that adds to itself (flate).  In its first stage the operation looks for the one that writes its addend: in the last stage
+  // of a pipe, the value is kept for the second stage (fl_d); a stage before that, the second stage takes it from that pipe's result
+  // (fl_dir, fl_q).  Either way it has not read the value with its other operands.
+  logic [NFP-1:0] fl_now, fl_nxt, fl_dir;  logic [NFP-1:0][$clog2(NFP)-1:0] fl_w, fl_q;  xlen_t [NFP-1:0] fl_x, fl_d;
+  always_comb
+    for (int p = 0; p < NFP; p++) begin
+      preg_t t;
+      t = flate(fx[p]) == 2'd3 ? fx[p].ps3 : fx[p].ps2;
+      fl_now[p] = 0; fl_nxt[p] = 0; fl_w[p] = '0; fl_x[p] = '0; fe_v[p] = rf_v[p] && rf[p].rdv; fe_p[p] = rf[p].pd;
+      if (fx_v[p] && flate(fx[p]) != 0) for (int q = 0; q < NFP; q++) begin
+        if (f4_v[q] && f4[q].rdv && f4[q].pd == t) begin fl_now[p] = 1; fl_x[p] = f4_y[q]; end
+        if (f3_v[q] && f3[q].rdv && f3[q].pd == t) begin fl_nxt[p] = 1; fl_w[p] = $clog2(NFP)'(q); end
+      end
+    end
+  always_ff @(posedge clk) begin fl_dir <= fl_nxt; fl_q <= fl_w; fl_d <= fl_x; end
   for (genvar p = 0; p < NFP; p++) begin : fps
     logic yv;
-    fp_arith_pipe fp(.clk, .rst, .v(rf_v[p]), .frm, .instr(rf[p].instr), .a(fx_a[p]), .b(fx_b[p]), .c(fx_c[p]), .y(f4_y[p]), .fl(f4_fl[p]), .yv);
+    fp_arith_pipe fp(.clk, .rst, .v(rf_v[p]), .frm, .instr(rf[p].instr), .a(fx_a[p]), .b(fx_b[p]), .c(fx_c[p]), .lc(fl_now[p] || fl_nxt[p]),
+      .cl(fl_dir[p] ? f4_y[fl_q[p]] : fl_d[p]), .y(f4_y[p]), .fl(f4_fl[p]), .yv);
     fp_result: assert property (@(posedge clk) disable iff (rst) f4_v[p] |-> yv);
   end
   uop_t  fdivu; xlen_t fdiv_y; logic [4:0] fdiv_fl; logic fdiv_busy, fdiv_done, fdiv_kill;
@@ -674,13 +712,13 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [NFF-1:0]  ff_v;  robid_t [NFF-1:0] ff_rob;  logic [NFF-1:0][4:0] ff_d;
   logic [NBN-1:0]  bn_v;  robid_t [NBN-1:0] bn_rob;
   logic [NALU-1:0] br_v;  robid_t [NALU-1:0] br_rob;
-  logic [1:0]      bq_v;  robid_t [1:0] bq_rob;         // branches, which only the first two pipes resolve
+  robid_t [1:0]    bq_rob;
   robid_t [NSTD-1:0] sd_rob;
   logic [NLD:0][4:0] lx_cause;
   always_comb begin
     int k;
     for (int p = 0; p < NALU; p++) begin br_v[p] = ex_alu[p] && !dead(ex[p].rob); br_rob[p] = ex[p].rob; dn_v[p] = br_v[p]; dn_rob[p] = ex[p].rob; end
-    for (int p = 0; p < 2; p++) begin bq_v[p] = ex_v[p] && ex[p].fu == FU_BR && !dead(ex[p].rob); bq_rob[p] = ex[p].rob; end
+    for (int p = 0; p < 2; p++) begin bq_v[p] = ex_v[p] && ex[p].fu == FU_BR && !dead(ex[p].rob); bq_rob[p] = ex[p].rob; bq_ck[p] = ex[p].ck; end
     k = NALU;
     dn_v[k] = m3_v && !dead(m3.rob);    dn_rob[k] = m3.rob;    k = k + 1;
     dn_v[k] = div_done && !div_kill;    dn_rob[k] = divu.rob;  k = k + 1;
@@ -715,7 +753,7 @@ module core import ooo_pkg::*; import cvw::*; (
   always_comb begin
     wk_v = '0; wk_p = '0;
     for (int p = 0; p < NALU; p++) begin wk_v[p] = is_v[p] && is_u[p].rdv && is_u[p].fu != FU_MUL; wk_p[p] = is_u[p].pd; end
-    wk_v[NALU] = ex_mul && ex[3].rdv;                wk_p[NALU] = ex[3].pd;
+    wk_v[NALU] = ex_mul && ex[NALU-1].rdv;                wk_p[NALU] = ex[NALU-1].pd;
     wk_v[NALU+1] = div_done && divu.rdv && !div_kill; wk_p[NALU+1] = divu.pd;
     for (int p = 0; p <= NLD; p++) begin wk_v[NALU+2+p] = wb_v[p] && wb_rdv[p]; wk_p[NALU+2+p] = wb_p[p]; end
     for (int p = 0; p < NFP; p++) begin wk_v[NALU+NLD+3+p] = f2_v[p] && f2[p].rdv; wk_p[NALU+NLD+3+p] = f2[p].pd; end

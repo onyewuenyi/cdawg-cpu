@@ -24,7 +24,6 @@ package ooo_pkg;
   localparam int HTL    = NC > 1 ? $clog2(NC) : 1;
   // ---- machine width and window ----
   localparam int FH     = 16;          // halfwords in a fetch block (32 bytes)
-  localparam int NALU   = 4;           // integer execution pipes (0,1 also resolve branches; 2 starts divides; 3 multiplies)
   localparam int NLD    = 2;           // load pipes
   localparam int NSTD   = 2;           // store-data pipes
   localparam int NAR    = 97;          // architectural registers: x0-x31, f0-f31, v0-v31, vl
@@ -34,10 +33,12 @@ package ooo_pkg;
   localparam int NFP    = 2;           // floating-point pipes
   localparam int NHEV   = 10;          // events the performance counters can count
   localparam int IBL    = 6;           // log2 instruction buffer entries
-  // Three sizes of the same core.  The pipes are the same; the width and everything that holds instructions differ.
+  // Three sizes of the same core.  The pipes are the same except for the number of ALUs; the width and everything that holds
+  // instructions differ.
 `ifdef CDAWG_MID
   localparam int DW     = 4;
   localparam int CW     = 6;
+  localparam int NALU   = 4;
   localparam int RGL    = 6;
   localparam int RLL    = 8;
   localparam int PRL    = 8;
@@ -66,6 +67,7 @@ package ooo_pkg;
 `ifdef CDAWG_SMALL
   localparam int DW     = 3;           // decode / rename / dispatch width
   localparam int CW     = 4;           // commit width
+  localparam int NALU   = 4;           // integer execution pipes: 0 and 1 also resolve branches, the last multiplies
   localparam int RGL    = 5;           // log2 groups of the reorder buffer
   localparam int RLL    = 7;           // log2 entries of its log of registers written
   localparam int PRL    = 8;           // log2 physical registers, integer and floating point together
@@ -93,6 +95,7 @@ package ooo_pkg;
 `else
   localparam int DW     = 6;
   localparam int CW     = 8;
+  localparam int NALU   = 5;           // a fifth ALU for six instructions a cycle: with four, simple integer work waited for one
   localparam int RGL    = 7;
   localparam int RLL    = 9;
   localparam int PRL    = 9;
@@ -111,7 +114,7 @@ package ooo_pkg;
   localparam int DBF    = 16;
   localparam int DBV    = 32;
   localparam int VPL    = 8;           // 224 free for a window of 512: with 96, vector code filled them first
-  localparam int TAGEI  = 10;
+  localparam int TAGEI  = 11;          // 2,048: with 1,024, a loop over text lost its branches' history to one another
   localparam int NDTLB  = 64;
   localparam int NVFP   = 2;
   localparam int NDW    = 4;
@@ -339,6 +342,13 @@ package ooo_pkg;
   function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
   function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction     // vector instruction for the serial unit
   function automatic logic vlong(input uop_t u); return u.op[2:0] > 3'(VO_PRM); endfunction      // vector operation of four cycles, not two
+  // a vector multiply-add that adds to its old destination (vfmacc and the like, also widening): the sum that adds to itself.  It
+  // reads the old destination a cycle after its other operands
+  function automatic logic vlate(input uop_t u); return u.fu == FU_V && u.op == 6'(VO_FP) && u.instr[31:26] ==? 6'b1?_11??; endfunction
+  // the same for scalar floating point.  The source that is added: 3 for a multiply-add, 2 for an add or subtract, 0 for no such source
+  function automatic logic [1:0] flate(input uop_t u);
+    return u.fu != FU_FP ? 2'd0 : u.instr[6:4] == 3'b100 ? 2'd3 : (u.instr[6:0] == 7'b1010011 && u.instr[31:28] == 4'b0) ? 2'd2 : 2'd0;
+  endfunction
   function automatic hist_t push_hist(input hist_t h, input logic [63:0] epc, input logic [63:0] tgt);
     logic [14:0] f;
     f = epc[15:1] ^ {tgt[13:1], 2'b0} ^ {5'b0, epc[25:16]};

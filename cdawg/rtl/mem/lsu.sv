@@ -176,7 +176,7 @@ module lsu import ooo_pkg::*; (
 
   // ---------------------------------------------------------------- L1 data cache
   // lookups: loads, page walker, atomic, committed store and its second line, both lines of a crossing load, prefetch
-  localparam int NLK = NLD + 7;
+  localparam int NLK = NLD + 8;
   logic  [NLK-1:0][57:0] lk_line;
   look_t [NLK-1:0]       lk;
   vreg_t [NLD+1:0]       rd_d;                 // 16 bytes for each of the loads, the page walker and the atomic
@@ -189,13 +189,23 @@ module lsu import ooo_pkg::*; (
   logic                  pf_v;
   look_t                 pf_l;
   logic  [NLD-1:0]       lt_v;
+  // Lines for stores, asked for early.  Only the oldest committed store asked for its line, and a line takes as long as any
+  // miss, so stores to one new line after another filled the queue behind it.  wl_i walks the queue from that store to the
+  // youngest, one a cycle, and asks for each line that this core may not write yet, in the way a prefetch does.
+  sqid_t                 wl_i;
+  look_t                 wl_l;
+  wire [SQL-1:0]         wl_e    = wl_i[SQL-1:0];
+  wire sqid_t            wl_d    = wl_i - sq_head, wl_n = sq_tail - sq_head;
+  wire                   wl_in   = wl_d < wl_n;
+  wire                   wl_c    = wl_in && sq_av[wl_e] && !sq_unc[wl_e] && sq_bm[wl_e] != 0;       // it has a line to ask for
+  wire                   wl_skip = wl_in && sq_av[wl_e] && (sq_unc[wl_e] || sq_bm[wl_e] == 0);
   always_comb begin
     for (int p = 0; p < NLD; p++) begin lk_line[p] = m_pa[p][63:6]; lt_v[p] = m1[p].v && !dead(m1[p].rob) && !m_tm[p]; end
     lk_line[NLD] = pw_pa[63:6]; lk_line[NLD+1] = ns_pa[63:6]; lk_line[NLD+2] = sq_addr[sh][63:6]; lk_line[NLD+3] = dr_n2;
-    lk_line[NLD+4] = x_n1; lk_line[NLD+5] = x_n2; lk_line[NLD+6] = pfl;
+    lk_line[NLD+4] = x_n1; lk_line[NLD+5] = x_n2; lk_line[NLD+6] = pfl; lk_line[NLD+7] = sq_addr[wl_e][63:6];
   end
   assign m_l = lk[NLD-1:0];
-  assign pw_l = lk[NLD]; assign ns_l = lk[NLD+1]; assign dr_l = lk[NLD+2]; assign dr_l2 = lk[NLD+3]; assign x_l = lk[NLD+4]; assign x_l2 = lk[NLD+5]; assign pf_l = lk[NLD+6];
+  assign pw_l = lk[NLD]; assign ns_l = lk[NLD+1]; assign dr_l = lk[NLD+2]; assign dr_l2 = lk[NLD+3]; assign x_l = lk[NLD+4]; assign x_l2 = lk[NLD+5]; assign pf_l = lk[NLD+6]; assign wl_l = lk[NLD+7];
   dcache #(.NLK(NLK)) dcache(.clk, .rst, .lk_line, .lk, .rd_a({ns_pa, pw_pa, m_pa}), .rd_way({ns_l.way, pw_l.way, m_ways}), .rd_d,
     .x_a(lq_addr[lh]), .x_line2(x_n2), .x_way(x_l.way), .x_way2(x_l2.way), .x_d, .lt_v,
     .st_v(dr_hit || ns_we), .st_a(dcw_a), .st_d(dcw_d), .st_bm(dcw_bm),
@@ -244,13 +254,13 @@ module lsu import ooo_pkg::*; (
   logic [NLD-1:0]  rp_v;
   lqid_t [NLD-1:0] rp_i;
   always_comb begin
-    logic [1:0] n;
+    logic [$clog2(NLD+1)-1:0] n;
     n = 0; rp_v = '0; rp_i = '0;
     for (int k = 0; k < NLQ; k++) begin
       lqid_t i;
       i = lq_head + lqid_t'(k);
       if (n < NLD && lq_v[i[LQL-1:0]] && lq_st[i[LQL-1:0]] == L_RDY) begin
-        rp_v[n[0]] = 1; rp_i[n[0]] = i; n = n + 1;
+        rp_v[n[$clog2(NLD)-1:0]] = 1; rp_i[n[$clog2(NLD)-1:0]] = i; n = n + 1;
       end
     end
   end
@@ -641,7 +651,7 @@ module lsu import ooo_pkg::*; (
       for (int i = 0; i < NLQ; i++) lq_v[i] <= 0;
       for (int i = 0; i < NSQ; i++) begin sq_av[i] <= 0; sq_dv[i] <= 0; sq_tw[i] <= 0; end
       for (int i = 0; i < NMSHR; i++) begin ms_v[i] <= 0; ms_sent[i] <= 0; ms_m[i] <= 0; end
-      lq_head <= 0; sq_head <= 0; sq_cp <= 0;
+      lq_head <= 0; sq_head <= 0; sq_cp <= 0; wl_i <= 0;
     end else begin
       // sleeping loads wake
       for (int i = 0; i < NLQ; i++) begin
@@ -712,16 +722,18 @@ module lsu import ooo_pkg::*; (
       if (l2_v && l2_rdy && !l2_we && !l2_fl) ms_sent[sendi] <= 1;
       if (fill_go) ms_v[f_id] <= 0;
 
-      // ---- miss allocation: loads, then the store buffer, an atomic, and prefetches
+      // ---- miss allocation: loads, then the store buffer, an atomic, and prefetches, the last of them for a later store
       begin
         logic         mv [NMSHR];
         logic [57:0]  ml [NMSHR];
         logic [5:0]   nfree;
+        logic         wl_got;
+        wl_got = 0;
         for (int m = 0; m < NMSHR; m++) begin mv[m] = ms_v[m]; ml[m] = ms_line[m]; end
-        for (int r = 0; r < NLD + 5; r++) begin
+        for (int r = 0; r < NLD + 6; r++) begin
           logic want, got, wm; logic [57:0] ln; logic [MSL-1:0] id; look_t pl;
           pl = pf_l;
-          want = 0; ln = '0; got = 0; id = '0; wm = r == NLD || (r == NLD + 1 && ns_op != S_VLD) || (r == NLD + 3 && pw_we);
+          want = 0; ln = '0; got = 0; id = '0; wm = r == NLD || (r == NLD + 1 && ns_op != S_VLD) || (r == NLD + 3 && pw_we) || r == NLD + 5;
           if (r < NLD) begin want = m1[r].v && m_miss[r] && !dead(m1[r].rob); ln = m_pa[r][63:6]; end
           else if (r == NLD)     begin want = dr_pend && !dr_io && (!dr_l.wr || (dr_x && !dr_l2.wr)); ln = dr_l.wr ? dr_n2 : sq_addr[sh][63:6]; end
           else if (r == NLD + 1) begin want = ns_r && !ns_bad && !ns_mgmt && !ns_unc && sq_idle && !ns_ok && !(ns_op == S_SC && !ns_scok); ln = ns_pa[63:6]; end
@@ -730,15 +742,17 @@ module lsu import ooo_pkg::*; (
           else begin
             nfree = 0;
             for (int m = 0; m < NMSHR; m++) nfree += 6'(!mv[m]);
-            want = pf_v && nfree > 4 && !pl.hit && !(ns_v && ns_op == S_CBO); ln = pfl;
+            if (r == NLD + 4) begin want = pf_v && nfree > 4 && !pl.hit && !(ns_v && ns_op == S_CBO); ln = pfl; end
+            else begin want = wl_c && !wl_l.wr && nfree > 4 && !(ns_v && ns_op == S_CBO); ln = sq_addr[wl_e][63:6]; end
           end
           if (want) begin
             for (int m = 0; m < NMSHR; m++) if (mv[m] && ml[m] == ln) begin got = 1; id = MSL'(m); if (wm) ms_m[m] <= 1; end
             if (!got) for (int m = 0; m < NMSHR; m++) if (!got && !mv[m]) begin
               got = 1; id = MSL'(m); mv[m] = 1; ml[m] = ln;
               ms_v[m] <= 1; ms_line[m] <= ln; ms_sent[m] <= 0; ms_m[m] <= wm;
-              if (r <= NLD) ev_dmiss <= 1; else if (r == NLD + 4) ev_pf <= 1;
+              if (r <= NLD) ev_dmiss <= 1; else if (r >= NLD + 4) ev_pf <= 1;        // a store's early line counts as a prefetch
             end
+            if (r == NLD + 5) wl_got = got;
             if (r < NLD) begin
               lq_ms[m1[r].lq[LQL-1:0]] <= id;
               if (!got) lq_st[m1[r].lq[LQL-1:0]] <= L_FULL;
@@ -746,6 +760,10 @@ module lsu import ooo_pkg::*; (
             end
           end
         end
+        // the walk goes on once this store's line is here or on its way.  It starts again where stores remain when the oldest
+        // store has passed it or a recovery has taken its store away.
+        if (wl_d > wl_n) wl_i <= wl_d[SQL] ? sq_head : sq_tail;
+        else if (wl_skip || (wl_c && (wl_l.wr || wl_got))) wl_i <= wl_i + 1;
       end
     end
   end

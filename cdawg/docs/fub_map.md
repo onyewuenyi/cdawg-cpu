@@ -11,14 +11,14 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `decode_stage` | decodes a group, splits vector instructions into 128-bit operations |
 | | `decoder`, `vdec`, `rvcexp`, `fp_illegal` | scalar decode; vector decode; compressed instructions; legality of FP instructions. Use Wally's `decompress` and `fctrl` |
 | `ooo` | `core` | connects the clusters; pipeline registers, wake-up, vector bypass, serial unit, commit |
-| | `rename` | rename maps, free lists, branch checkpoints; moves, constants and instructions without a result finish here |
+| | `rename` | rename maps, free lists, branch checkpoints (returned when their branches have executed); moves, constants and instructions without a result finish here |
 | | `rob` | reorder buffer: instructions in groups, the registers they write in a log; puts the oldest together again for commit |
 | | `iq`, `iq_split` | schedulers: one shared by several ports, or one per port |
 | | `dispatch_buf` | where renamed instructions wait, in order, for room in their scheduler |
 | | `int_regfile` | integer and floating-point registers, with bypass |
 | | `csr` | CSRs, traps, privilege |
 | `ex/int` | `alu`, `mulpipe`, `divider` | |
-| `ex/fp` | `fp_arith_pipe` | add, multiply, fused multiply-add, compare, convert; 4 cycles. Wraps `src/fpu` |
+| `ex/fp` | `fp_arith_pipe` | add, multiply, fused multiply-add, compare, convert; 4 cycles, and the addend may arrive a cycle after the factors. Wraps `src/fpu` |
 | | `fp_divsqrt_pipe` | divide and square root, iterative |
 | `ex/vec` | `vpipe` | one 128-bit vector pipe |
 | | `valu`, `vmuls`, `vdot4`, `vperm`, `vmerge`, `vcrypto` | its parts: integer, multiply, dot product, permute and reduce, masking, crypto (Wally's `src/ieu/aes`) |

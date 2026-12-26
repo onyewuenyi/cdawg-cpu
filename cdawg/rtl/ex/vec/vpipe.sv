@@ -15,6 +15,10 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   input  vreg_t        s1, s2, od, v0,       // vs1, vs2, old vd, mask
   input  xlen_t        x,                    // scalar operand
   input  logic [7:0]   vl,
+  input  logic         lo_v,                 // V1: the old destination of a multiply-add that adds to it arrives only now
+  input  vreg_t        lo,
+  input  logic         ld_v,                 // V2: or only now, straight from the pipe that makes it
+  input  vreg_t        ld,
   output logic         bnc,                  // V1: this needs the serial unit after all
   output vreg_t        y2,                   // V2
   output xlen_t        xo,                   // V2, scalar
@@ -213,7 +217,7 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   always_comb begin
     vreg_t t;
     n2 = '0;
-    n2.c = c1; n2.vl = vl1; n2.d = d1; n2.m = m1_;
+    n2.c = c1; n2.vl = vl1; n2.d = lo_v ? lo : d1; n2.m = m1_;
     t = isprm ? py[e1_] : ay[e1_];
     if (c1.nar) case (c1.ed)
       0: for (int k = 0; k < 8; k++) begin n2.r[8*k +: 8] = t[16*k +: 8]; n2.r[64 + 8*k +: 8] = t[16*k +: 8]; end
@@ -242,11 +246,12 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
   end
   gated_regs #(.T(s2_t), .GATE(GATE)) s2_regs(.clk, .en(v1), .d(n2), .q(q2));
   assign xo = q2.xr;
+  wire vreg_t   d2 = ld_v ? ld : q2.d;
   vmerge mg2(.en(v2), .c(q2.c), .vl(q2.vl), .v0(q2.m), .old(q2.d), .r(q2.r), .m(q2.mr), .y(y2));
 
   // ---- V4
   // V3 and V4 hold something only for an operation of four cycles, and share an enable: on while one is in V2 or V3
-  always_comb begin n34.s3 = '{q2.c, q2.vl, q2.d, q2.m}; n34.s4 = q34.s3; end
+  always_comb begin n34.s3 = '{q2.c, q2.vl, d2, q2.m}; n34.s4 = q34.s3; end
   gated_regs #(.T(s34_t), .GATE(GATE)) s34_regs(.clk, .en(l2 | l3), .d(n34), .q(q34));
   wire vctl_t   c4 = q34.s4.c;
   wire [7:0]    vl4 = q34.s4.vl;
@@ -297,17 +302,17 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
         default: ;
       endcase
     end
-    typedef struct packed {logic sab, sfd, cvi, sg, nbx, clp, odd, neg, nar; logic [1:0] we, sew, de;} fctl_t;
+    typedef struct packed {logic lat, sab, sfd, cvi, sg, nbx, clp, odd, neg, nar; logic [1:0] we, sew, de;} fctl_t;
     fctl_t f1, f2, f3, f4;
     always_ff @(posedge clk) begin
       // nbx: the source is one size narrower than its lane; clp: clamp to a small integer; odd: round to odd
-      f1 <= '{sab, sfd, fi2c, vs1[0], fcw && fc2f, fc2i && de < 2, fcv && vs1[2:0] == 3'd5, f6 == 6'h1c, shiftn, we, sew[1:0], de};
+      f1 <= '{vlate(u), sab, sfd, fi2c, vs1[0], fcw && fc2f, fc2i && de < 2, fcv && vs1[2:0] == 3'd5, f6 == 6'h1c, shiftn, we, sew[1:0], de};
       f2 <= f1; f3 <= f2; f4 <= f3;
     end
     function automatic xlen_t box(input xlen_t s, input logic [1:0] e); return e == 1 ? {48'hffff_ffff_ffff, s[15:0]} : e == 2 ? {32'hffff_ffff, s[31:0]} : s; endfunction
     logic [LN-1:0][63:0] fr, fq; logic [LN-1:0][4:0] ff, fg;
     for (genvar l = 0; l < LN; l++) begin : ln
-      xlen_t A, B, D, fa, fb, fc;
+      xlen_t A, B, D, fa, fb, fc, DL;
       function automatic xlen_t pick(input vreg_t s, input logic [1:0] e);        // element l
         if (l < 2 && e == 3) return s[64*(l%2) +: 64];
         if (l < 4 && e != 1) return 64'(s[32*(l%4) +: 32]);
@@ -319,9 +324,10 @@ module vpipe import ooo_pkg::*; import vpipe_pkg::*; #(parameter bit FP = 0, MX 
         else if (f1.sg) A = f1.we == 1 ? {{48{A[15]}}, A[15:0]} : f1.we == 2 ? {{32{A[31]}}, A[31:0]} : A;
         fa = f1.sab ? B : A; fb = f1.sab ? A : B; fc = D;
         if (f1.sfd) begin fb = D; fc = A; end
+        DL = box(pick(d2, f2.we), f2.we);    // the old destination as V2 has it: the addend of a multiply-add that adds to it (lat)
       end
       logic yv;                                // lanes past the last element of this width do nothing
-      fp_arith_pipe f(.clk, .rst, .v(v && u.op == 6'(VO_FP) && l < (16 >> we)), .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .y(fr[l]), .fl(ff[l]), .yv);
+      fp_arith_pipe f(.clk, .rst, .v(v && u.op == 6'(VO_FP) && l < (16 >> we)), .frm, .instr(fi), .a(fa), .b(fb), .c(fc), .lc(f1.lat), .cl(DL), .y(fr[l]), .fl(ff[l]), .yv);
       fp_result: assert property (@(posedge clk) disable iff (rst) v4 && is_f4 && l < (16 >> f4.we) |-> yv);
       always_comb begin
         logic [63:0] y, hi; logic fits;

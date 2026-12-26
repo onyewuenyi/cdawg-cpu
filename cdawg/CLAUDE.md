@@ -10,7 +10,7 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 |---|---|---|
 | `make -C cdawg` | build the big core (`small`, `mid`: the other two sizes) | about 1 minute, less when little changed |
 | `make -C cdawg lint` | Verilator lint of the three cores, alone, in fours and in builds of two and three sizes; prints FILE:LINE of new messages only | 2 minutes, nearly all of it for four big cores |
-| `make -C cdawg smoke` | architecture-test sample and random programs, big core | 15 s, plus the build |
+| `make -C cdawg smoke` | architecture-test sample, random programs and the test of sums, big core | 30 s, plus the build |
 | `make -C cdawg mp` | four small cores, then two big and two small, then one big, one mid-size and two small: ordering, atomics, locks, shared lines, with every load and store checked | 1 minute each, plus the builds |
 | `make -C cdawg cycles` | 15 benchmarks on the three cores, compared with the baseline | 1.5 minutes |
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
@@ -71,3 +71,6 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 - The checking model does not cover vector results, traps or CSR reads. The architecture tests and `run_vrandom.sh` do.
 - Sail is the reference for vector sums, so floating-point reductions add in element order.
 - `vdot4*` is a draft and off until bit 0 of CSR 0x7c0 is set. Only `run_vdot.sh` tests it.
+- The L1 stride prefetcher works by accident of how it is trained: training it in order, or asking for a line once, made fp32
+  decode 48% and 62% slower (SPEC.md, "Wider, and what was built instead"). Measure any change to it or to the number of load pipes.
+- The number of ALUs (`NALU`) is a size of each core; the other pipe counts are not, and a third load pipe confuses that prefetcher.

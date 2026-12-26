@@ -1,7 +1,8 @@
 // rename.sv - register renaming: rename and committed maps, free lists, branch checkpoints; moves, constants and
 // instructions without a result are finished here
-// Every branch takes a checkpoint, so a misprediction recovers in one cycle.  Also hands out load and store queue entries,
-// which are recovered in the same way.
+// Every branch takes a checkpoint, so a misprediction recovers in one cycle.  A checkpoint is given back as soon as its
+// branch and all older ones have executed, not when they commit: a load that misses at the head of the reorder buffer then
+// does not hold them.  Also hands out load and store queue entries, which are recovered in the same way.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 module rename import ooo_pkg::*; (
   input  logic               clk, rst,
@@ -22,13 +23,14 @@ module rename import ooo_pkg::*; (
   input  logic               cf,               // to the committed state
   input  redir_kill_t        kill,             // to the checkpoint brd_ck
   input  ckid_t              brd_ck,
+  input  logic [1:0]         bq_v,             // branches that executed in this cycle
+  input  ckid_t [1:0]        bq_ck,            // and their checkpoints
   output logic [8:0]         ck_vt,            // vtype at that branch
   input  lqid_t              lq_head,
   input  sqid_t              sq_cp,
   // commit
   input  logic [CW-1:0]      cv,
   input  uop_t [CW-1:0]      cw,
-  input  logic [3:0]         nbr,              // branches among them
   output preg_t [NAR-1:0]    amt,              // committed map
   input  logic               rob_empty
 );
@@ -37,7 +39,12 @@ module rename import ooo_pkg::*; (
   logic [PRL:0]   ck_fl [NCK];
   lqid_t          ck_lq [NCK];
   sqid_t          ck_sq [NCK];
-  ckid_t          ck_head, ck_tail;
+  ckid_t          ck_head, ck_tail, ckh_n;
+  logic [NCK-1:0] ck_done;                 // its branch has executed: nothing recovers to it any more
+  always_comb begin
+    ckh_n = ck_head;
+    for (int k = 0; k < CW; k++) if (ckh_n != ck_tail && ck_done[ckh_n[CKL-1:0]]) ckh_n = ckh_n + 1;
+  end
   preg_t          fl [NPR];                // free list ring; recovery just moves the head back
   logic [PRL:0]   fl_head, fl_tail, fl_chead;
   localparam int NFL = NPR - 65, NVF = NVPR - 32;           // free at reset
@@ -177,13 +184,14 @@ module rename import ooo_pkg::*; (
       ck_head <= 0; ck_tail <= 0; lq_tail <= 0; sq_tail <= 0;
     end else begin
       logic [PRL:0] ft, fc; logic [VPL:0] vft, vfc; logic [NMVL:0] smh;
+      for (int p = 0; p < 2; p++) if (bq_v[p]) ck_done[bq_ck[p][CKL-1:0]] <= 1;
       // rename and dispatch
       if (ren_go) begin
         rat <= rat_n; fl_head <= flh_n; vfl_head <= vflh_n; lq_tail <= lqt_n; sq_tail <= sqt_n; ck_tail <= ckt_n;
         for (int i = 0; i < DW; i++) if (dqv[i]) begin
           if (ru[i].fu == FU_BR) begin
             ck_rat[ru[i].ck[CKL-1:0]] <= rat_k[i]; ck_fl[ru[i].ck[CKL-1:0]] <= flh_k[i]; ck_vfl[ru[i].ck[CKL-1:0]] <= vflh_k[i]; ck_sm[ru[i].ck[CKL-1:0]] <= smt_k[i]; ck_vtype[ru[i].ck[CKL-1:0]] <= {ru[i].vill, ru[i].vt};
-            ck_lq[ru[i].ck[CKL-1:0]] <= lqt_k[i]; ck_sq[ru[i].ck[CKL-1:0]] <= sqt_k[i];
+            ck_lq[ru[i].ck[CKL-1:0]] <= lqt_k[i]; ck_sq[ru[i].ck[CKL-1:0]] <= sqt_k[i]; ck_done[ru[i].ck[CKL-1:0]] <= 0;
           end
         end
         sm_tail <= smt_n; sh_v <= sh_nv; sh_p <= sh_np;
@@ -216,7 +224,8 @@ module rename import ooo_pkg::*; (
         end
       end
       fl_tail <= ft; fl_chead <= fc; vfl_tail <= vft; vfl_chead <= vfc;
-      ck_head <= ck_head + ckid_t'(nbr);
+      // not while a branch recovers: the checkpoints after its own are about to be dropped, and some of them have executed
+      if (!cf && !kill.valid) ck_head <= ckh_n;
 
       // recovery
       if (cf) begin

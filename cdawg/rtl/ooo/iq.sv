@@ -1,6 +1,6 @@
 // iq.sv - out-of-order issue queue with an age matrix; every port issues its oldest ready candidate
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, NS = 3) (
+module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, NS = 3, NE = 1) (
   input  logic                    clk, rst,
   input  logic                    flush_all,
   input  redir_kill_t             kill,
@@ -12,6 +12,10 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   output logic [$clog2(N):0]      room,                  // free entries
   input  logic [NW-1:0]           wk_v,
   input  preg_t [NW-1:0]          wk_p,
+  // results announced before wk would announce them: they wake only an operand that its operation takes later than the others (enq_l)
+  input  logic [NE-1:0]           ew_v = '0,
+  input  preg_t [NE-1:0]          ew_p = '0,
+  input  logic [NENQ-1:0][NS-1:0] enq_l = '0,
   // a load about to look up the cache wakes its dependents early; if it then gives no data they are held back
   input  logic [NLD-1:0]          sp_v, sp_bad,          // sp_bad: the load woken for in the previous cycle has no data
   input  preg_t [NLD-1:0]         sp_p, sp_bp,
@@ -23,6 +27,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   uop_t         q    [N];
   logic [N-1:0] v;
   logic [NS-1:0] r [N], b [N];             // operand ready; operand was promised but did not arrive
+  logic [NS-1:0] lt [N];                   // operand taken later than the others
   preg_t        t [N][NS];                 // source registers, kept apart from the rest of the entry
   function automatic preg_t src(input uop_t u, input int k);
     case (k) 0: return u.ps1; 1: return u.ps2; 2: return u.ps3; 3: return u.ps4; default: return u.ps5; endcase
@@ -68,6 +73,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
         if (b[i][k]) r[i][k] <= 0;
         for (int w = 0; w < NLD; w++) if (sp_v[w] && sp_p[w] == t[i][k]) r[i][k] <= 1;
         for (int w = 0; w < NW; w++) if (wk_v[w] && wk_p[w] == t[i][k]) r[i][k] <= 1;
+        for (int w = 0; w < NE; w++) if (ew_v[w] && lt[i][k] && ew_p[w] == t[i][k]) r[i][k] <= 1;
       end
       if (kill.valid && younger(q[i].rob, kill.rob)) nv[i] = 0;
     end
@@ -80,7 +86,7 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
           for (int i = 0; i < N; i++)
             if (free[i]) begin
               for (int k = 0; k < NS; k++) t[i][k] <= src(enq[e], k);
-              q[i] <= enq[e]; r[i] <= enq_r[e][NS-1:0]; ports[i] <= enq_ports[e];
+              q[i] <= enq[e]; r[i] <= enq_r[e][NS-1:0]; ports[i] <= enq_ports[e]; lt[i] <= enq_l[e];
               hr[i] <= enq[e].fu == FU_V && enq[e].op == 6'(VO_FRED);
               older[i] <= nv;
               for (int j = 0; j < N; j++) if (j != i) older[j][i] <= 0;

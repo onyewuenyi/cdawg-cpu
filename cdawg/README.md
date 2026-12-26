@@ -20,13 +20,13 @@ Ssnpm, Smnpm, Smmpm (pointer masking, 7 and 16 bits), Smstateen, Ssstateen, Ssco
 |---|---|
 | Fetch | two 32-byte blocks of a page per cycle: consecutive ones, or a block and the target of the taken branch that ends it; 32 KiB 8-way I-cache, 64-entry fetch target queue, no bubble on predicted-taken branches |
 | Prediction | 4 branches per 32-byte block: 4K-entry BTB, 6-table TAGE on a 200-bit path history, 2-table history-based indirect-jump predictor, 32-entry return stack |
-| Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery); register moves and zeroing are done here, without a scheduler entry, and so are constants (lui, auipc, li, the link of a jal, lui+addi), nops and direct jumps |
+| Rename | 6 wide, 512 physical registers shared by integer and floating point, 64 branch checkpoints (one-cycle recovery), each returned once its branch and the older ones have executed; register moves and zeroing are done here, without a scheduler entry, and so are constants (lui, auipc, li, the link of a jal, lui+addi), nops and direct jumps |
 | Window | reorder buffer of 128 groups of up to 4 instructions, with a 512-entry log of the registers they write; 128 loads, 64 stores, 8-wide commit |
-| Schedulers | one queue per port: 24 entries for each of 5 integer ports, 32 for each of 3 memory ports; shared queues of 32 for store data and 48 for floating point; oldest ready first; dependents of a load are woken before its hit is confirmed. An instruction whose scheduler is full waits in a dispatch buffer in front of it (16 or 32 entries, no wake-up logic) while rename goes on |
-| Execute | 4 ALU (2 branch, 1 multiply) + divide, 2 loads (a load does the add or shift-and-add before it itself, if they are renamed together), 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles) + divide/square root, built from Wally's FPU units |
+| Schedulers | one queue per port: 24 entries for each of 6 integer ports (5 on the mid-size and small cores), 32 for each of 3 memory ports; shared queues of 32 for store data and 48 for floating point; oldest ready first; dependents of a load are woken before its hit is confirmed. An instruction whose scheduler is full waits in a dispatch buffer in front of it (16 or 32 entries, no wake-up logic) while rename goes on |
+| Execute | 5 ALU (4 on the mid-size and small cores; 2 branch, 1 multiply) + divide, 2 loads (a load does the add or shift-and-add before it itself, if they are renamed together), 1 store address, 2 store data per cycle; 2 floating-point pipes (4 cycles; the sum of a multiply-add, add or subtract reaches the next one that adds to it after 2) + divide/square root, built from Wally's FPU units |
 | Vector | renamed and out of order: 256 physical registers of 128 bits, 2 pipes, a register group split into 128-bit pieces at decode. Both pipes: integer and logic (2 cycles), floating point of 16, 32 and 64 bits with widening, narrowing and conversions (4). One of them: permutes (2), multiply, int8 dot product, reductions and crypto (4). Floating-point sums over a vector: a unit of its own, in element order, four at a time, one element each per 4 cycles. 16-byte loads and stores use the scalar memory ports |
 | Vector, uncommon | strided, indexed, segment and fault-only-first memory; divide and square root; fixed point: one at a time at the head of the reorder buffer, one element per cycle |
-| Memory | speculative loads with violation detection, store forwarding; a load that has collided waits for that store only, and stops waiting when it proves needless |
+| Memory | speculative loads with violation detection, store forwarding; a load that has collided waits for that store only, and stops waiting when it proves needless; a store asks for the line it will write as soon as its address is known, not when it is the oldest |
 | Translation | address-space tags; 32-entry instruction and 64-entry data TLBs, 2,048-entry second level, hardware page walker with 4 data walks and 1 instruction walk under way at once. For a guest, the TLBs hold the finished two-stage translation, tagged with the virtual-machine number |
 | L1D | 32 KiB 8-way, 32 outstanding misses, PC-indexed stride prefetcher |
 | L2 | 512 KiB 8-way, 32 outstanding misses, 8-stream prefetcher |
@@ -53,6 +53,7 @@ Which file holds what: [docs/fub_map.md](docs/fub_map.md).
     ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail, one instruction at a time
     GEN=vflow ./run_vrandom.sh ...        # the same with dense code: loops, mispredicted branches, overlapping stores, faults
     ./run_vdot.sh                # the draft dot-product instructions against plain C
+    ./run_fpsum.sh               # sums that add to themselves, scalar and vector, in the orders the pipes can meet them
     bench/run_vec.sh             # six loops, scalar against vector
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan
@@ -94,6 +95,7 @@ standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. Th
   LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, one 32-entry scheduler queue 20.
   The load cycle does translation, tag match, store-queue search and data selection together, so it is probably longer.
   Loads that absorb an add make the address adder take three inputs, one of them shifted.
+  The addend of a floating-point sum can come from another pipe's result register straight into the second stage's adder.
   Several paths are written for clarity, not frequency: next-fetch selection, the age-matrix schedulers, the load/store queue searches, and single-cycle store-drain tag lookup.
 - Fetch follows two taken branches per cycle only if the first one stays in its 4 KiB page and the two blocks are in different cache banks
   (or are the same block). The small core follows one. The second branch needs a second read port on the I-cache tags and on the

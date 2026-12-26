@@ -31,6 +31,21 @@ the core's registers outside arrays. Whether this saves power is likely but unpr
 The proxy is registers times the share of cycles with the enable set. It leaves out the clock tree, the logic between the registers,
 memories, leakage, the gates themselves, and the control registers inside Wally's `fctrl`, which are still clocked every cycle.
 
+**Since 2026-12-25 each copy has 1,223 registers, not 734.** The pipe now multiplies in its first stage and adds in its second, so
+that a sum can follow itself after 2 cycles (SPEC.md, "Wider, and what was built instead"), and the product crosses a stage
+boundary where the operands used to. The three gates are the same; the addend that arrives late has its own 64 AND gates, so a
+copy has 256. The programs also take fewer cycles than on 2026-12-22, which raises every share. Measured again
+(`make -C cdawg gating`, 90 of 90 gated runs identical to the ungated ones):
+
+| Program | Big core, 24,460 registers | Small core, 14,676 registers |
+|---|---|---|
+| ai_fp32_blocked | 29.6% | 25.6% |
+| ai_fp16 | 16.5% | 14.3% |
+| ai_decode | 8.2% | 11.9% |
+| matrix | 4.6% | 4.1% |
+| the other 11 | 0% | 0% |
+| mean of 15 | 3.9% | 3.7% |
+
 ## Evidence that behavior is the same (measured)
 
 | Check | Result |
@@ -78,6 +93,9 @@ Measured 2026-12-25 on the commit after `06d13cd6a`. Same switch (`GATING=1`); `
 | the other 12 | 0% | 0% |
 | mean of 15 | 8.5% | 5.8% |
 
+Measured again on 2026-12-25 after the same programs had become shorter, with as much work in the pipes: big core 78.1%, 54.6%
+and 46.8%, mean 12.0%; small core 36.3%, 26.3% and 36.3%, mean 6.6%.
+
 Share of cycles in which the registers need a clock (proxy, as above). By group on the big core in ai_decode: V1 and V2 42%, V3 and V4
 21%, results on their way 27%, crypto 0%. In the small core's ai_fp32_blocked run one pipe needs a clock in 77% of cycles and the
 other in 8%. The count includes the upper results of the pipe without multiply, which are constant.
@@ -104,7 +122,8 @@ speed and power: unavailable.
 
 ## What to gate next
 
-The big core has 82,346 registers outside arrays of 16 or more entries (measured from the source; synthesis will remove unused ones). The
+The big core had 82,346 registers outside arrays of 16 or more entries when this was measured (from the source; synthesis will
+remove unused ones), before the floating-point pipes grew by 489 registers a copy. The
 groups below are clocked every cycle today although a valid bit already says when they hold something. Mean and highest share are over
 the same 15 benchmarks, measured with counters in a scratch copy of the RTL. "Idle" is registers times the share of cycles without need.
 

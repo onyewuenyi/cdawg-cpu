@@ -178,6 +178,8 @@ module decoder import ooo_pkg::*; (
     u.rs1 = r1 ? {1'b0, f1, i[19:15]} : '0;
     u.rs2 = r2 ? {1'b0, f2, i[24:20]} : '0;
     u.rs3 = r3 ? {2'b01, i[31:27]} : '0;
+    // fadd rd, rd, rs: the pipe can take its second source late (flate), so the sum that adds to itself goes there.  The result is the same
+    if (op == 7'b1010011 && i[31:27] == 5'b0 && i[19:15] == i[11:7] && i[24:20] != i[11:7]) begin u.rs1 = {2'b01, i[24:20]}; u.rs2 = {2'b01, i[19:15]}; end
     u.rdv = rd && (fd || i[11:7] != 0);
     u.rd  = u.rdv ? {1'b0, fd, i[11:7]} : '0;
     // register moves, which rename may do by itself: addi rd,rs,0; add with x0, put in rs1; fsgnj.d rd,rs,rs
