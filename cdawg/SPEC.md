@@ -467,7 +467,9 @@ Built, each measured on top of the one before:
   six out of 144 would be the slowest path of the core. At six wide with five ALUs: scalar int8 prefill 17.9%, scalar int8 decode 15.9%, sieve 8.8% faster.
   Multiplies moved from an ALU to the divider's port, which is nearly always free: they wait for loads, filled that ALU's queue and drove
   simple work away from it. Scalar int8 decode 895,268 to 803,506, scalar int8 prefill 1.3%, nothing slower by more than 0.2%. The number of
-  ALUs must now be even.
+  ALUs must now be even. Cost: from wake-up to wake-up, which has to fit in one cycle, the queue of a pair is 27 levels of 6-input LUTs
+  deep and that of one ALU 14 (Yosys, no wires, queues of 48 and 24 entries with only the fields that the loop needs), because the
+  second ALU waits for the choice of the first. See "Still to build: performance".
 - **Eight wide with six ALUs on the big core, six wide on the mid-size and four wide on the small core.** All three commit as many a
   cycle as they decode, which the smaller two already could. On the big core, together with the pairs: triad 197,163 to 180,870, int8 prefill
   with the dot product 16,661 to 13,416, fp32 prefill of four tokens as scalar code 243,752 to 182,917. The mid-size core committed in
@@ -661,6 +663,10 @@ before); the mid-size core alone was not measured on it. Linux has not been boot
       programs) and CoreMark, whose results are correct (30 iterations: big 106 ms, small 135 ms at 30 MHz; too short for a
       score, and not the bare-metal build). The model takes the privilege mode, page table base and trap targets from the core, so
       wrong traps are caught by the stress test's own checks, not by the model.
+      Run again on 2026-12-26 after the changes under "Wider after all", with the kernel for several cores: all 10 tests pass on the big and
+      the small core (56,910,359 and 63,761,560 cycles with the boot and CoreMark), and CoreMark's results are correct, in 119 ms and 143 ms.
+      That is not to be compared with the 106 and 135 ms above, which an earlier kernel gave; the core before these changes has not been
+      run on this one. Without Linux, built with the same options, CoreMark takes 10.7% and 12.5% fewer cycles than before them.
 - [x] Linux on four small cores: all four come online, 36,520,851 cycles to log in and run a command, 212,949,644 instructions
       checked (25 minutes to simulate with four threads). The kernel is
       now built for several cores, which makes it longer to boot on one: big 28,704,616 cycles, small 32,456,740. With the earlier kernel the
@@ -729,6 +735,9 @@ fix could recover, not a forecast. Those not dated 2026-12-26 were counted befor
 - [ ] Ask early for the lines that a loaded index points to (`a[b[i]]`). In the embedding lookups each lookup misses, 7 reads are under
       way where 64 could be, and the ROB is full in 55% to 64% of slots (2026-12-26). It is the data-dependent prefetcher of the
       table at the top and needs its constant-time switch.
+- [ ] Let the two ALUs of a pair choose at the same time. The second oldest operation is the one with exactly one older candidate, so it
+      need not wait for the first choice. In a trial this brings the loop from 27 levels to 18 with the same choices, so no cycle
+      count may change (2026-12-26).
 - [ ] `vsetvli rd, rs1` takes two ALU operations, and the vector code behind it waits for the length. Predicting that the length is the
       longest one would free both (2026-12-26: fp32 decode as plain vector code loses 35% of slots to a full integer scheduler).
 - [ ] Find out why a store queue of 32 entries is slower on the triad than one of 16 or 64 (mid-size core at 4 wide: 562,836 cycles
