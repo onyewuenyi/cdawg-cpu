@@ -532,8 +532,12 @@ Measured and not built:
   operation from one neighbour gives about half of what pairs do. Putting `addi rd, rd, imm` first in a queue that is nearly full helped loops
   over arrays (scalar int8 prefill 9%), but slowed loops that wait for an integer sum by up to 15%; pairs remove the cause. One queue
   for the three load pipes changes only CoreMark (96 entries: 2.8% faster, 48: 2.7% slower), and one shared with store addresses makes the triad 12.4% slower.
-- **More of anything else on the big core:** 256 loads, dispatch buffers of 64, an instruction buffer of 128, 128 checkpoints: each within 0.05% in the
+- **More of anything else on the big core:** dispatch buffers of 64, an instruction buffer of 128, 128 checkpoints: each within 0.05% in the
   mean. Integer queues of 16 entries for each ALU make graph search 10.2% slower and 20 make it 1.8% slower, so 24 stay.
+- **A load queue of 256** was in that list too, but measured again on the finished core it gains 0.3% in the mean, nearly all of it in
+  scalar embedding lookup (4.7%, and 6.2% with 4K pages), where a third of the instructions are loads. With memory 300 cycles away
+  instead of 100 it gains 0.8%. Virtual load-queue slots cannot gain more than a real queue of twice the size. In a window twice as large
+  the queue does matter: with 128 loads instead of 256, the 4.3% above are 1.8%.
 - **Ten wide** was not tried. One program of 43 fills more than 94% of eight slots.
 
 ## Three sizes from one source
@@ -737,6 +741,18 @@ fix could recover, not a forecast. Those not dated 2026-12-26 were counted befor
       way where 64 could be, and the ROB is full in 55% to 64% of slots (2026-12-26). It is the data-dependent prefetcher of the
       table at the top and needs its constant-time switch.
 - [x] Let the two ALUs of a pair choose at the same time (2026-12-26, see "Wider after all").
+- [ ] Do two neighbouring loads, or stores, as one access. Of the pairs that could be fused, only these promise much (2026-12-26). Pairs of
+      all kinds are 7.0% of the retired instructions in the 43 programs, 4.8% in CoreMark and 9.8% in 21 programs of Embench. Their cost
+      was measured without building anything: a copy of the instruction that fusing would save was put before each pair. In 20 Embench
+      programs, against the mean of four code placements, the copies cost 3.0% for loads and stores (standard error 1.3; 8.2% in the seven
+      programs where these pairs are 2% of the instructions or more), 0.6% (0.8) for pairs that write one register, and nothing for an
+      ALU operation with its branch (-0.9%, 0.7). A nop for each pair, which takes only a place in rename and in the ROB, costs 0.9%
+      (0.8), so sharing a ROB entry is not where the gain is. An entry of the store queue holds 16 bytes and a load pipe returns 16
+      already; a second scalar register to write is missing.
+- [ ] Five taken branches in one 32-byte block. The branch target buffer holds four a block, and a fifth evicts one of them again and
+      again. `huffbench` of Embench then takes 82% more cycles (8,600 mispredicted branches become 24,000). Moved through a block 2 bytes
+      at a time, the same code is hit at 4 of 16 places. It is rare: of 29 programs as they are built, one has such blocks, for 1% of
+      its taken branches (2026-12-26).
 - [ ] `vsetvli rd, rs1` takes two ALU operations, and the vector code behind it waits for the length. Predicting that the length is the
       longest one would free both (2026-12-26: fp32 decode as plain vector code loses 35% of slots to a full integer scheduler).
 - [ ] Find out why a store queue of 32 entries is slower on the triad than one of 16 or 64 (mid-size core at 4 wide: 562,836 cycles
@@ -754,7 +770,7 @@ schedulers and simple memory renaming. (8 wide and a sixth ALU stood here for a 
 ## Order of work
 
 1. Done: boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. The rest of "Still to build: performance". More fusion (pairs with the same destination, compare-branch). (Move elimination,
+2. The rest of "Still to build: performance". More fusion (pairs of loads or of stores; the other kinds promise under 1%). (Move elimination,
    load-address fusion, two taken branches per cycle, the AI table's first items, everything under "Wider, and what was built
    instead" and "Wider after all", and the branch study are done; a micro-op cache waits for a program that needs it.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
