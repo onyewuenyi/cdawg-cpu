@@ -741,11 +741,11 @@ fix could recover, not a forecast. Those not dated 2026-12-26 were counted befor
       way where 64 could be, and the ROB is full in 55% to 64% of slots (2026-12-26). It is the data-dependent prefetcher of the
       table at the top and needs its constant-time switch.
 - [x] Let the two ALUs of a pair choose at the same time (2026-12-26, see "Wider after all").
-- [ ] Do two neighbouring loads, or stores, as one access. Of the pairs that could be fused, only these promise much (2026-12-26). Pairs of
-      all kinds are 7.0% of the retired instructions in the 43 programs, 4.8% in CoreMark and 9.8% in 21 programs of Embench. Their cost
-      was measured without building anything: a copy of the instruction that fusing would save was put before each pair. In 20 Embench
+- [ ] Do two neighbouring loads, or stores, as one access. Of the pairs that could be fused, only these promise much (2026-12-26). Fusing
+      every pair would save 7.0% of the retired instructions in the 43 programs, 4.8% in CoreMark and 9.8% in 21 programs of Embench. What
+      the pairs cost was measured without building anything: a copy of the instruction that fusing would save was put before each pair. In 20 Embench
       programs, against the mean of four code placements, the copies cost 3.0% for loads and stores (standard error 1.3; 8.2% in the seven
-      programs where these pairs are 2% of the instructions or more), 0.6% (0.8) for pairs that write one register, and nothing for an
+      programs where fusing them would save 2% of the instructions or more), 0.6% (0.8) for pairs that write one register, and nothing for an
       ALU operation with its branch (-0.9%, 0.7). A nop for each pair, which takes only a place in rename and in the ROB, costs 0.9%
       (0.8), so sharing a ROB entry is not where the gain is. An entry of the store queue holds 16 bytes and a load pipe returns 16
       already; a second scalar register to write is missing.
