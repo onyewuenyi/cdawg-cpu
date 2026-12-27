@@ -1,12 +1,13 @@
 #!/bin/bash
-# Compare the core with and without clock gating, on the programs of run_cycles.sh.  usage: run_gating.sh     (make gating builds what it needs)
+# Compare the core with and without clock gating, on the programs of run_cycles.sh; of Embench only those with floating point, as the
+# gated registers are all in the floating-point and vector pipes.  usage: run_gating.sh     (make gating builds what it needs)
 #   1. every retired instruction, its result and its cycle must be the same with gating off, on, and on with latch-based clock gates
 #   2. the check builds must agree as well: they have assertions on and, without latches, random data in idle registers
 #   3. for the gated registers, the share of cycles in which they need a clock.  A proxy for clock power, not a power figure
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
 [ -d ../.toolchain/bin ] && PATH="$PWD/../.toolchain/bin:$PATH"          # the tools, if cdawg-env.sh was not sourced
-T=$(mktemp -d); bench/build_set.sh "$T" || exit 1
+T=$(mktemp -d); EMBENCH="minver nbody st" bench/build_set.sh "$T" || exit 1
 V="build build-gated build-gated-asic-check build-gated-check build-small build-small-gated build-small-gated-asic-check build-small-gated-check"
 # the trace goes to stderr; only its checksum is kept
 one() { { "$2/Vcdawg_top" +trace=100000000 "$1" 2>&1 >&3 | cksum > "$1.$2.sum"; } 3> "$1.$2.out"; }; export -f one

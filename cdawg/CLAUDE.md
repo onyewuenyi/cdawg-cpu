@@ -12,7 +12,7 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 | `make -C cdawg lint` | Verilator lint of the three cores, alone, in fours and in builds of two and three sizes; prints FILE:LINE of new messages only | 3 minutes, nearly all of it for four big cores |
 | `make -C cdawg smoke` | architecture-test sample, random programs and the directed tests (`run_directed.sh`), big core | 1.5 minutes, plus the build |
 | `make -C cdawg mp` | four small cores, then two big and two small, then one big, one mid-size and two small: ordering, atomics, locks, shared lines, with every load and store checked | 1 minute each, plus the builds |
-| `make -C cdawg cycles` | 16 benchmarks on the three cores, compared with the baseline | 1.5 minutes |
+| `make -C cdawg cycles` | 37 benchmarks (CoreMark, 15 of our own, 21 of Embench) on the three cores, compared with the baseline | 1.5 minutes |
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
 | `make -C cdawg regress` | everything, the three cores, four small ones, and the builds of two and three sizes | 30 to 40 minutes (33 and 38 in the last two runs, 52 beside other work), less when repeated with an unchanged simulator. Run it in the background |
 

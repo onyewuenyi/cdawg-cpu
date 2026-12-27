@@ -762,7 +762,8 @@ Needed to judge these:
 
 - [ ] Estimate clock speed and area with open-source tools ([EDA.md](EDA.md)). Only work per cycle has been measured, and a gain there is a
       loss if it slows the clock by more.
-- [ ] Add a few larger programs. The benchmarks are small, and tuning to them may not carry over.
+- [x] Add programs that were not written for this core (2026-12-26): 21 of Embench are in `make -C cdawg cycles`. Tuning to the small
+      benchmarks may not carry over, and the first runs showed it (see "Five taken branches" under "Still to build: performance").
 
 Not planned, on the evidence above: more than 8 wide, larger L1 caches, a larger window, a micro-op cache, value prediction, bigger
 schedulers and simple memory renaming. (8 wide and a sixth ALU stood here for a day: what a trial says holds for the core it was run on.)

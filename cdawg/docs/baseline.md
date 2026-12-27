@@ -37,6 +37,34 @@ The memory model has a fixed latency of 100 cycles. Instruction counts differ sl
 CoreMark is `benchmarks/coremark`, two iterations; `mem_*` is `bench/mem.c`, `ai_*` is `bench/ai.c` in groups of up to four vector
 registers, and the rest is `bench/kernels.c`.
 
+Embench (`addins/embench-iot`), added on 2026-12-26: whole programs that were not written for this core. `cubic` is missing because it needs a
+mathematical library. `bench/build_set.sh` builds them with GCC's `-O2` and mostly an eighth of their usual repeats, so these are not Embench
+scores.
+
+| Program | Instructions (big) | Cycles, big | IPC, big | Cycles, mid | IPC, mid | Cycles, small | IPC, small |
+|---|---|---|---|---|---|---|---|
+| aha-mont64 | 239,494 | 59,567 | 4.02 | 69,643 | 3.44 | 69,730 | 3.43 |
+| crc32 | 518,454 | 202,135 | 2.56 | 203,803 | 2.54 | 204,461 | 2.54 |
+| edn | 437,938 | 81,802 | 5.35 | 88,829 | 4.93 | 113,296 | 3.87 |
+| huffbench | 384,623 | 150,819 | 2.55 | 171,379 | 2.24 | 194,396 | 1.98 |
+| matmult-int | 448,085 | 76,984 | 5.82 | 89,029 | 5.03 | 124,843 | 3.59 |
+| md5sum | 250,970 | 70,879 | 3.54 | 70,431 | 3.56 | 67,728 | 3.71 |
+| minver | 439,333 | 107,637 | 4.08 | 128,728 | 3.41 | 153,479 | 2.86 |
+| nbody | 158,624 | 182,053 | 0.87 | 182,093 | 0.87 | 182,206 | 0.87 |
+| nettle-aes | 495,624 | 78,376 | 6.32 | 103,626 | 4.78 | 129,288 | 3.83 |
+| nettle-sha256 | 338,504 | 57,415 | 5.90 | 79,577 | 4.25 | 88,737 | 3.81 |
+| nsichneu | 319,969 | 75,853 | 4.22 | 89,077 | 3.59 | 92,848 | 3.45 |
+| picojpeg | 553,788 | 126,337 | 4.38 | 144,904 | 3.82 | 170,528 | 3.25 |
+| primecount | 1,991,784 | 839,388 | 2.37 | 882,956 | 2.26 | 958,460 | 2.08 |
+| qrduino | 566,065 | 251,512 | 2.25 | 279,010 | 2.03 | 311,968 | 1.81 |
+| sglib-combined | 330,173 | 147,039 | 2.25 | 160,842 | 2.05 | 186,800 | 1.77 |
+| slre | 331,075 | 69,709 | 4.75 | 71,143 | 4.65 | 101,939 | 3.25 |
+| st | 282,846 | 173,862 | 1.63 | 181,650 | 1.56 | 189,340 | 1.49 |
+| statemate | 203,492 | 63,292 | 3.22 | 63,224 | 3.22 | 66,986 | 3.04 |
+| tarfind | 160,692 | 50,008 | 3.21 | 52,963 | 3.03 | 58,429 | 2.75 |
+| ud | 288,600 | 46,668 | 6.18 | 59,901 | 4.82 | 81,242 | 3.55 |
+| wikisort | 700,303 | 179,326 | 3.91 | 193,849 | 3.61 | 236,053 | 2.97 |
+
 ## Changing the baseline
 
 `UPDATE=1 cdawg/run_cycles.sh` rewrites the cycle list. Do that only for a change meant to affect timing, and explain it in SPEC.md.

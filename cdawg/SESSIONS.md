@@ -14,7 +14,7 @@ Both work. Everything needed is in the repository except the tools, which each m
 
 1. Verilator 5.x (5.054 was used) and a `riscv64-unknown-elf` GCC (16.2 was used; older ones may not know every extension).
 2. `git submodule update --init addins/berkeley-softfloat-3 addins/riscv-arch-test`. SoftFloat is needed to build the simulator,
-   the other for the architecture tests. CoreMark also needs `addins/coremark`.
+   the other for the architecture tests. The benchmarks need `addins/coremark` and `addins/embench-iot`.
 3. To rebuild the architecture tests: Sail (0.17.1 was used) and mise. See [README.md](README.md). Built tests are not in git.
 4. Run `make -C cdawg smoke` before changing anything, to confirm the setup works, and `make -C cdawg cycles`, whose numbers must match.
 5. Start Claude Code at the repository root, not in `cdawg/`: the shared settings, permissions and lint hook load only from there.
