@@ -52,7 +52,7 @@ module iq_split import ooo_pkg::*; #(parameter int N = 16, NL = N, PQ = 2, NQ = 
     localparam int P = p0(g), W = g < NQ ? PQ : 1;
     logic [NENQ-1:0][W-1:0] ep;
     always_comb for (int e = 0; e < NENQ; e++) ep[e] = enq_ports[e][P +: W];
-    iq #(.N(g < NQ ? N : NL), .NENQ(NENQ), .NP(W), .NW(NW), .NS(NS), .NE(NE)) u(.clk, .rst, .flush_all, .kill, .enq_v(ev[g]), .enq, .enq_r, .enq_ports(ep),
+    iq #(.N(g < NQ ? N : NL), .NENQ(NENQ), .NP(W), .NW(NW), .NS(NS), .NE(NE), .PAIR(W == 2)) u(.clk, .rst, .flush_all, .kill, .enq_v(ev[g]), .enq, .enq_r, .enq_ports(ep),
       .ready(), .room(), .wk_v, .wk_p, .ew_v, .ew_p, .enq_l, .sp_v, .sp_p, .sp_bad, .sp_bp, .port_ok(port_ok[P +: W]), .hold, .iss_v(iss_v[P +: W]), .iss(iss[P +: W]));
     assign cnt[g] = CL'(u.cnt);
   end

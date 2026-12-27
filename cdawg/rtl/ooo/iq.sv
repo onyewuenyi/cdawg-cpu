@@ -1,6 +1,7 @@
 // iq.sv - out-of-order issue queue with an age matrix; every port issues its oldest ready candidate
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, NS = 3, NE = 1) (
+// PAIR: two ports that take the same operations and are always ready for one
+module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, NS = 3, NE = 1, parameter bit PAIR = 0) (
   input  logic                    clk, rst,
   input  logic                    flush_all,
   input  redir_kill_t             kill,
@@ -49,17 +50,36 @@ module iq import ooo_pkg::*; #(parameter int N = 32, NENQ = DW, NP = 4, NW = 9, 
   always_comb begin
     logic [N-1:0] c, taken;
     taken = '0;
-    for (int p = 0; p < NP; p++) begin
-      for (int i = 0; i < N; i++) c[i] = v[i] && &r[i] && ports[i][p] && !taken[i] && port_ok[p] && !(hold && hr[i]);
-      iss_v[p] = |c; iss[p] = '0; sel[p] = '0;
-      if (|c)
-        for (int i = 0; i < N; i++)
-          if (c[i] && (older[i] & c) == '0) begin sel[p][i] = 1; iss[p] = q[i]; end
-      taken |= sel[p];
-      if (|(sel[p] & bad)) begin iss_v[p] = 0; sel[p] = '0; end       // late cancel: it stays in the queue
-    end
+    if (PAIR) begin
+      // one port gets the oldest, the other the second oldest, which has exactly one older candidate.  Found at the same time: from
+      // wake-up to wake-up that is 18 levels of logic for 48 entries, and 27 if the second port waits for the choice of the first
+      iss = '0;
+      for (int i = 0; i < N; i++) c[i] = v[i] && &r[i] && ports[i][0] && !(hold && hr[i]);
+      for (int i = 0; i < N; i++) begin
+        logic [N-1:0] n, o;                    // for groups of 1, 2, 4 ... entries: at least one of them is an older candidate; just one is
+        n = older[i] & c; o = n;
+        for (int w = 1; w < N; w = 2*w) begin o = (o & ~(n >> w)) | (~n & (o >> w)); n = n | (n >> w); end
+        sel[0][i] = c[i] && !n[0]; sel[NP-1][i] = c[i] && o[0];
+        for (int p = 0; p < NP; p++) if (sel[p][i]) iss[p] = q[i];
+      end
+      for (int p = 0; p < NP; p++) iss_v[p] = |sel[p];
+    end else
+      for (int p = 0; p < NP; p++) begin
+        for (int i = 0; i < N; i++) c[i] = v[i] && &r[i] && ports[i][p] && !taken[i] && port_ok[p] && !(hold && hr[i]);
+        iss_v[p] = |c; iss[p] = '0; sel[p] = '0;
+        if (|c)
+          for (int i = 0; i < N; i++)
+            if (c[i] && (older[i] & c) == '0) begin sel[p][i] = 1; iss[p] = q[i]; end
+        taken |= sel[p];
+      end
+    for (int p = 0; p < NP; p++) if (|(sel[p] & bad)) begin iss_v[p] = 0; sel[p] = '0; end       // late cancel: it stays in the queue
     cnt = '0;
     for (int i = 0; i < N; i++) cnt += ($clog2(N)+1)'(v[i]);
+  end
+  if (PAIR) begin : pr
+    logic [NENQ-1:0] ok;
+    always_comb for (int e = 0; e < NENQ; e++) ok[e] = !enq_v[e] || &enq_ports[e];
+    pair_ports: assert property (@(posedge clk) disable iff (rst) &port_ok && &ok);
   end
   assign ready = cnt <= ($clog2(N)+1)'(N - NENQ);
   assign room  = ($clog2(N)+1)'(N) - cnt;

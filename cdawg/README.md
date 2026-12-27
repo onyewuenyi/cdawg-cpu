@@ -93,7 +93,7 @@ standard, so they trap until machine mode sets bit 0 of the custom CSR 0x7c0. Th
 
 - **No clock estimate.** Everything measured is per clock. Yosys has been used only for relative logic depth (levels of 6-input
   LUTs, no wires or cell library): 64-bit Kogge-Stone adder 14, PMP check 16, one data-TLB port 29, one 32-entry scheduler queue 20,
-  the loop from wake-up to wake-up in the queue of a pair of ALUs 27 (14 in a queue for one).
+  the loop from wake-up to wake-up in the queue of a pair of ALUs 18 (14 in a queue for one).
   The load cycle does translation, tag match, store-queue search and data selection together, so it is probably longer.
   Loads that absorb an add make the address adder take three inputs, one of them shifted.
   The addend of a floating-point sum can come from another pipe's result register straight into the second stage's adder.
