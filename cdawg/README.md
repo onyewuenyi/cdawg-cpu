@@ -53,7 +53,7 @@ Which file holds what: [docs/fub_map.md](docs/fub_map.md).
     ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail, one instruction at a time
     GEN=vflow ./run_vrandom.sh ...        # the same with dense code: loops, mispredicted branches, overlapping stores, faults
     ./run_vdot.sh                # the draft dot-product instructions against plain C
-    ./run_directed.sh            # directed tests: sums that add to themselves; vector loads that keep part of their old register
+    ./run_directed.sh            # directed tests: sums that add to themselves; vector loads that keep part of their old register; interrupts
     bench/run_vec.sh             # six loops, scalar against vector
     bench/run_mem.sh             # memory kernels, prefetchers on and off
     bench/run_kernels.sh         # sort, tree search, interpreter, sieve, matrix multiply, string scan, integer chains

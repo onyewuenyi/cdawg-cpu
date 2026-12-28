@@ -556,6 +556,17 @@ over nine memory latencies). In a Linux boot, up to the same line on the console
 sent the wrong way from 138,295 to 69,898. It costs about 17 Kbit, 1.6% of the branch target buffer and direction tables (counted from the
 sizes, not from a layout).
 
+**Two bugs in taking interrupts,** both older than this work, both found by the directed test for the pairs and the one that followed from
+it (`tb/stpair.c`, `tb/irqloop.c`). Neither the architecture tests nor the Linux boots had shown them.
+
+- The core took an interrupt only in front of an instruction that was not done yet. In a smooth loop every instruction is done by the time
+  it is the oldest: `1: j 1b` never saw its timer interrupt, and a loop over bytes kept one waiting for 32,000 cycles. Now an interrupt is
+  taken in front of a finished instruction too, unless that is a system instruction or a load, which may have had its effect; and while
+  one waits, instructions commit one by one, so that the core gets past those.
+- An interrupt that was taken in the very cycle in which a load from a device started did not stop it: the device saw the load, its result
+  was thrown away, and the load ran again afterwards. A claim from the interrupt controller takes the interrupt away, so a lost claim is
+  an interrupt that nobody serves. Under timer interrupts 40 to 103 cycles apart, 411 of 2,000 claims were lost; now none is.
+
 ## Three sizes from one source
 
 `rtl/common/ooo_pkg.sv` holds all three. The big core is 8 wide, the mid-size core (`TIER=mid`) 6 and the small one (`TIER=small`) 4, from decode to

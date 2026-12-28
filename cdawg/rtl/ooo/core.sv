@@ -519,7 +519,7 @@ module core import ooo_pkg::*; import cvw::*; (
   preg_t [NLD-1:0] ao_p;  logic [NLD-1:0] ao_r;  preg_t ow_p;  logic ow_r;
   // ready for a cycle already: the value is in the register file by the time the load merges it, two cycles on
   always_comb begin for (int p = 0; p < NLD; p++) ao_r[p] = prdy[ao_p[p]]; ow_r = prdy[ow_p]; end
-  lsu lsu(.clk, .rst, .nopf, .cf, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .lw_v, .sq_tail, .ao_p, .ao_r, .ow_p, .ow_r,
+  lsu lsu(.clk, .rst, .nopf, .cf, .irq_take, .kill, .rob_head, .al_go(ren_go), .al_v, .al(ru), .lw_v, .sq_tail, .ao_p, .ao_r, .ow_p, .ow_r,
     .rl_v(rm_v[NLD-1:0]), .rl(rm[NLD-1:0]), .rl_a(rv[2*NI +: NLD]), .rl_x(rv[VRP+2*NVX +: NLD]), .rs_v(rm_v[NLD]), .rs(rm[NLD]), .rs_a(rv[2*NI+NLD]),
     .rl_bm(mb), .rl_fm(mf), .rl_sz(mz), .rl_bad(mbad), .vl_v, .vl_p, .vl_o, .vl_d, .vl_bm, .vl_fm, .mbn_v, .mbn_rob,
     .cs_i, .cs_a(tr_vsl), .cs_l(tr_vsp), .cs_d(tr_vsq), .cs_m(tr_vsm),
@@ -654,7 +654,11 @@ module core import ooo_pkg::*; import cvw::*; (
     .sret_vir, .wfi_vir, .sfence_vir, .sinval_vir, .cbi_vir, .cbc_vir, .cbz_vir, .hctx, .vsatp, .hgatp, .virt, .hev, .ninstr(cinstr), .fp_fl, .fp_dirty, .fs, .frm, .vs, .v_dirty(v_dirty || cvdirty), .vcw, .vcd, .vl(64'(svl)), .vtype, .vstart, .vxrm, .vxsat, .ictx, .dctx, .satp, .pmpcfg, .pmpaddr, .satp_wr, .satp_mch, .prv, .mtip, .msip, .meip, .seip, .mtime, .irq, .irq_cause);
 
   // ------------------------------------------------------------------ commit
-  assign irq_take = irq && head_v && hu.first && !cf && !cr[0].done_a && yst == Y_IDLE && !io_busy && !io_v;
+  // An interrupt is taken in front of the oldest instruction, done or not: in a smooth loop all of them are done by the time they are the
+  // oldest.  But a system instruction has had its effect here, and so has a load from a device.  While one waits, instructions commit one
+  // by one, so that it is not always a load that is looked at
+  wire            hfx = cr[0].done_a && (hu.fu inside {FU_SYS, FU_LD} || cr[0].exc);
+  assign irq_take = irq && head_v && hu.first && !cf && !hfx && yst == Y_IDLE && !io_busy && !io_v;
   logic [3:0]     ncl;
   // fences, instruction and data cache misses, branch recoveries, ordering replays, branches, loads, stores, instruction and data TLB fills
   assign hev = {4'(dw_fill), 4'(iw_fill), cm_st, cm_ld, nbr, 4'(ev[6]), 4'(ev[5]), 4'(ev[2]), 4'(ev[0]), 4'(yst == Y_EX && hop == S_FENCE && y_fin)};
@@ -677,6 +681,7 @@ module core import ooo_pkg::*; import cvw::*; (
     for (int i = 0; i < CW; i++) begin
       uop_t c;
       c = cw[i];
+      if (irq && i != 0) stop = 1;
       // instructions past a branch that is being recovered this cycle are on the wrong path
       if (!stop && cwv[i] && cr[i].done_a && cr[i].done_b && !(kill.valid && younger(c.rob, kill.rob))) begin
         if (cr[i].exc) begin

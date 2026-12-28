@@ -8,6 +8,7 @@ module lsu import ooo_pkg::*; (
   input  logic               clk, rst, nopf,
   input  logic [HTL-1:0]     hartid,
   input  logic               cf,                    // commit flush: drop everything not committed
+  input  logic               irq_take,              // an interrupt is taken in front of the oldest instruction in this cycle
   input  redir_kill_t        kill,
   input  robid_t             rob_head,
   // allocation at rename
@@ -515,7 +516,8 @@ module lsu import ooo_pkg::*; (
   iost_t iost;
   wire [LQL-1:0] lh = lq_head[LQL-1:0];
   wire [SQL-1:0] sh = sq_head[SQL-1:0];
-  wire io_ld_ok = lq_v[lh] && lq_st[lh] == L_HEAD && lq_rob[lh] == rob_head && sq_head == lq_sqt[lh] && !cf;
+  // not in the cycle in which it is interrupted: the device would see the load, and then see it again
+  wire io_ld_ok = lq_v[lh] && lq_st[lh] == L_HEAD && lq_rob[lh] == rob_head && sq_head == lq_sqt[lh] && !cf && !irq_take;
   wire dr_pend  = sq_head != sq_cp;                       // a committed store waits to be written
   wire dr_nul   = sq_bm[sh] == 0;                         // nothing to write
   wire dr_io    = sq_unc[sh] && !dr_nul;
