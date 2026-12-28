@@ -158,9 +158,10 @@ package ooo_pkg;
   localparam int NCK    = 1 << CKL;
   localparam int NIB    = 1 << IBL;
   localparam int HL     = 200;         // path history bits
-  localparam int NS     = 4;           // branch slots per fetch block
+  localparam int NS     = 5;           // branch slots per fetch block; the last one is only for some blocks
   localparam int RASL   = 5;           // log2 return stack entries
   localparam int BSET   = 10;          // log2 sets of the branch target buffer
+  localparam int BSETX  = 6;           // and of its last slot
   localparam int BTAG   = 14;
 
   // Queue indices carry a wrap bit so that age can be found by subtraction
@@ -349,6 +350,10 @@ package ooo_pkg;
   typedef struct packed {
     logic v; logic [BTAG-1:0] tag; logic [3:0] ofs; btype_t bt; logic [47:0] tgt;
   } btb_t;
+  // where a branch slot has its entry i in a table with a bank of 2**w entries for every slot but the last, which has 2**wx
+  function automatic int slotix(input logic [2:0] s, input int i, input int w, input int wx);
+    return (int'(s) << w) + (s == 3'(NS-1) ? i & ((1 << wx) - 1) : i);
+  endfunction
   // L1 data cache lookup
   typedef struct packed {logic hit, wr; logic [2:0] way;} look_t;       // wr: this core may write the line
   // L1D to L2 besides requests: an answer to a probe; with the line; the line stays writable in L1

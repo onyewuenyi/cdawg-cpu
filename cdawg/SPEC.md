@@ -10,7 +10,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 48-byte fetch, 8-wide decode/rename | up to 64-byte, 8-wide (mid-size core 6, small core 4) | done |
 | 8-wide retire | 8-wide | done |
 | 384-entry fused ROB (1,536 only if every entry holds four instructions) | 128 groups of up to 4 instructions (512 only if every group is full), the registers they write in a separate log | part |
-| 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB, 32 RAS, 1,024-entry indirect predictor | part |
+| 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB and 64 for a fifth branch in a block, 32 RAS, 1,024-entry indirect predictor | part |
 | 2K-op micro-op cache, loop streaming | - | todo |
 | Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it; lui+addi and auipc+addi become one constant at rename, so a jalr or load after them does not wait | part |
 | Move and zero elimination, stack-pointer tracking | moves and zeroing, integer, FP and vector; constants, nops, direct jumps and a `vsetvli` that keeps the length also finish at rename | part |
@@ -540,6 +540,22 @@ Measured and not built:
   the queue does matter: with 128 loads instead of 256, the 4.3% above are 1.8%.
 - **Ten wide** was not tried. One program of 43 fills more than 94% of eight slots.
 
+## What other people's programs showed
+
+The 21 Embench programs came into the benchmark set on 2026-12-26 because everything before them had been written, or chosen, for this
+core. What follows is from 2026-12-27: the big core at latency 100, whole programs, unless it says otherwise.
+
+**A fifth branch in a block.** The branch target buffer held four taken branches for each 32 bytes of code. With five, each pushed another
+out, and what the direction predictor had learnt was lost with it, because its tables are banked by the branch's slot: `huffbench` took
+82% more cycles at 4 of 16 placements of its code. Now 64 of the blocks have room for a fifth. A new branch takes an empty slot, then one
+that belongs to another block (it used to take the same one again and again while others were empty), and one of its own block only one
+time in eight. An entry that sends fetch to a place without a branch is dropped; it used to stay and mislead fetch every time. `huffbench`
+takes 188,000 to 198,000 cycles at every placement (302,000 to 307,000 at the bad ones before). 35 programs take 0.33% fewer cycles in the
+geometric mean: `sglib-combined` 6.4%, `slre` 4.4%, `nsichneu` 1.4%. Random loads take 3.8% more, which is chance in the timing (0.30%
+over nine memory latencies). In a Linux boot, up to the same line on the console, mispredictions go from 132,087 to 108,093 and fetches
+sent the wrong way from 138,295 to 69,898. It costs about 17 Kbit, 1.6% of the branch target buffer and direction tables (counted from the
+sizes, not from a layout).
+
 ## Three sizes from one source
 
 `rtl/common/ooo_pkg.sv` holds all three. The big core is 8 wide, the mid-size core (`TIER=mid`) 6 and the small one (`TIER=small`) 4, from decode to
@@ -749,10 +765,7 @@ fix could recover, not a forecast. Those not dated 2026-12-26 were counted befor
       ALU operation with its branch (-0.9%, 0.7). A nop for each pair, which takes only a place in rename and in the ROB, costs 0.9%
       (0.8), so sharing a ROB entry is not where the gain is. An entry of the store queue holds 16 bytes and a load pipe returns 16
       already; a second scalar register to write is missing.
-- [ ] Five taken branches in one 32-byte block. The branch target buffer holds four a block, and a fifth evicts one of them again and
-      again. `huffbench` of Embench then takes 82% more cycles (8,600 mispredicted branches become 24,000). Moved through a block 2 bytes
-      at a time, the same code is hit at 4 of 16 places. It is rare: of 29 programs as they are built, one has such blocks, for 1% of
-      its taken branches (2026-12-26).
+- [x] Five taken branches in one 32-byte block (2026-12-27, see "What other people's programs showed").
 - [ ] `vsetvli rd, rs1` takes two ALU operations, and the vector code behind it waits for the length. Predicting that the length is the
       longest one would free both (2026-12-26: fp32 decode as plain vector code loses 35% of slots to a full integer scheduler).
 - [ ] Find out why a store queue of 32 entries is slower on the triad than one of 16 or 64 (mid-size core at 4 wide: 562,836 cycles
@@ -763,7 +776,7 @@ Needed to judge these:
 - [ ] Estimate clock speed and area with open-source tools ([EDA.md](EDA.md)). Only work per cycle has been measured, and a gain there is a
       loss if it slows the clock by more.
 - [x] Add programs that were not written for this core (2026-12-26): 21 of Embench are in `make -C cdawg cycles`. Tuning to the small
-      benchmarks may not carry over, and the first runs showed it (see "Five taken branches" under "Still to build: performance").
+      benchmarks may not carry over, and the first runs showed it (see "What other people's programs showed").
 
 Not planned, on the evidence above: more than 8 wide, larger L1 caches, a larger window, a micro-op cache, value prediction, bigger
 schedulers and simple memory renaming. (8 wide and a sixth ALU stood here for a day: what a trial says holds for the core it was run on.)

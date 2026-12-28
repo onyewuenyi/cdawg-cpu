@@ -76,7 +76,8 @@ module frontend import ooo_pkg::*; (
 
   // ---------------------------------------------------------------- F2: predict the next block
   btb_t [NS-1:0]   be1, be2;                 // branches known in the two blocks
-  btb btb(.clk, .rst, .set1(f2_bset), .set2(f2_pc2[5 +: BSET]), .be1, .be2, .u_v, .u, .u_found, .uslot);
+  btb btb(.clk, .rst, .set1(f2_bset), .set2(f2_pc2[5 +: BSET]), .be1, .be2, .u_v, .u, .u_found, .u_new, .uslot,
+          .nb_v(ev_f3redir && !f3_fixtaken), .nb_pc(f3_fixepc));
   logic [1:0][NS-1:0] tpred;
   logic            cut_v, f2_dual;           // dual: the upper half of the line is fetched too
   logic [4:0]      cut_ofs;                  // halfwords from the start of the first block
@@ -88,35 +89,32 @@ module frontend import ooo_pkg::*; (
   logic            c1_v;                     // taken branch in the first block
   logic [3:0]      c1_ofs;
   btype_t          c1_bt;
-  logic [63:0]     c1_tgt, c1_top;
-  wire  [63:0]     c1_epc = {f2_pc[63:5], c1_ofs, 1'b0};
+  logic [63:0]     c1_epc, c1_tgt, c1_top;
+  // The first taken branch from a halfword on, among the slots of a block.  Which slot comes before which is found while the direction
+  // predictor, the slower part, is still at work, so that the loop to the next fetch address hardly depends on the number of slots
+  function automatic logic [NS-1:0] first(input btb_t [NS-1:0] b, input logic [BTAG-1:0] tag, input logic [3:0] from, input logic [NS-1:0] dir);
+    logic [NS-1:0] t;
+    for (int s = 0; s < NS; s++) t[s] = b[s].v && b[s].tag == tag && b[s].ofs >= from && (b[s].bt != BT_COND || dir[s]);
+    first = t;
+    for (int s = 0; s < NS; s++) for (int j = 0; j < NS; j++) if (t[j] && (j < s ? b[j].ofs <= b[s].ofs : b[j].ofs < b[s].ofs)) first[s] = 0;
+  endfunction
+  function automatic logic isind(input btype_t t); return t == BT_IND || t == BT_ICALL; endfunction
   always_comb begin
-    cut_v = 0; cut_ofs = 5'd15; cut_bt = BT_COND; cut_tgt = '0; f2_dual = 0;
-    for (int s = 0; s < NS; s++) begin
-      btb_t b;
-      b = be1[s];
-      if (b.v && b.tag == f2_pc[5+BSET +: BTAG] && b.ofs >= f2_pc[4:1] && (b.bt != BT_COND || tpred[0][s])
-          && (!cut_v || b.ofs < cut_ofs[3:0])) begin
-        cut_v = 1; cut_ofs = {1'b0, b.ofs}; cut_bt = b.bt;
-        cut_tgt = (b.bt == BT_RET) ? ras[rasp] : (it_v && (b.bt == BT_IND || b.bt == BT_ICALL)) ? {{16{it_t[47]}}, it_t} : {{16{b.tgt[47]}}, b.tgt};
-      end
-    end
-    c1_v = cut_v; c1_ofs = cut_ofs[3:0]; c1_bt = cut_bt; c1_tgt = cut_tgt;
+    logic [NS-1:0] w1, w2;
+    btb_t          b1, b2;
+    w1 = first(be1, f2_pc[5+BSET +: BTAG], f2_pc[4:1], tpred[0]);
+    w2 = first(be2, f2_pc2[5+BSET +: BTAG], f2_two ? f2_pc2[4:1] : 4'd0, tpred[1]);
+    b1 = '0; b2 = '0;
+    for (int s = 0; s < NS; s++) begin b1 |= be1[s] & {$bits(btb_t){w1[s]}}; b2 |= be2[s] & {$bits(btb_t){w2[s]}}; end
+    c1_v = |w1; c1_ofs = c1_v ? b1.ofs : 4'd15; c1_bt = b1.bt; c1_epc = {f2_pc[63:5], c1_ofs, 1'b0};
+    c1_tgt = !c1_v ? '0 : b1.bt == BT_RET ? ras[rasp] : it_v && isind(b1.bt) ? {{16{it_t[47]}}, it_t} : {{16{b1.tgt[47]}}, b1.tgt};
     c1_top = !f2_two ? ras[rasp] : c1_bt inside {BT_CALL, BT_ICALL} ? c1_epc + 64'd2 : c1_bt == BT_RET ? ras[RASL'(rasp - 1'b1)] : ras[rasp];
-    // nothing taken in this block, or taken to where the guess said: go on through the second one in the same cycle
-    if ((f2_two ? cut_v && cut_ofs[3:0] == f2_gofs && cut_tgt == f2_pc2 : !cut_v) && ihit && ihit2 && !f2_flt) begin
-      logic ind;
-      f2_dual = 1; ind = 0; cut_v = 0; cut_ofs = 5'd31; cut_bt = BT_COND; cut_tgt = '0;
-      for (int s = 0; s < NS; s++) begin
-        btb_t b;
-        b = be2[s];
-        if (b.v && b.tag == f2_pc2[5+BSET +: BTAG] && (!f2_two || b.ofs >= f2_pc2[4:1]) && (b.bt != BT_COND || tpred[1][s]) && (!cut_v || b.ofs < cut_ofs[3:0])) begin
-          cut_v = 1; cut_ofs = {1'b1, b.ofs}; cut_bt = b.bt; ind = NXL == 0 && (b.bt == BT_IND || b.bt == BT_ICALL);
-          cut_tgt = (b.bt == BT_RET) ? c1_top : (it_v2 && (b.bt == BT_IND || b.bt == BT_ICALL)) ? {{16{it_t2[47]}}, it_t2} : {{16{b.tgt[47]}}, b.tgt};
-        end
-      end
-      // the small core's indirect predictor has looked up only the first block, so such a jump waits for its own cycle
-      if (ind) begin f2_dual = 0; cut_v = 0; cut_ofs = 5'd15; cut_bt = BT_COND; end
+    cut_v = c1_v; cut_ofs = {1'b0, c1_ofs}; cut_bt = c1_bt; cut_tgt = c1_tgt; f2_dual = 0;
+    // nothing taken in this block, or taken to where the guess said: go on through the second one in the same cycle.  The small core's
+    // indirect predictor has looked up only the first block, so an indirect jump in the second waits for its own cycle
+    if ((f2_two ? c1_v && c1_ofs == f2_gofs && c1_tgt == f2_pc2 : !c1_v) && ihit && ihit2 && !f2_flt && !(NXL == 0 && isind(b2.bt))) begin
+      f2_dual = 1; cut_v = |w2; cut_ofs = {1'b1, cut_v ? b2.ofs : 4'd15}; cut_bt = b2.bt;
+      cut_tgt = !cut_v ? '0 : b2.bt == BT_RET ? c1_top : it_v2 && isind(b2.bt) ? {{16{it_t2[47]}}, it_t2} : {{16{b2.tgt[47]}}, b2.tgt};
     end
   end
   wire [63:0]      cut_epc = {cut_ofs[4] ? f2_pc2[63:5] : f2_pc[63:5], cut_ofs[3:0], 1'b0};
@@ -168,7 +166,7 @@ module frontend import ooo_pkg::*; (
   logic [3:0]      ngofs;
   two_taken_pred two_taken(.clk, .rst, .f2_go, .rec_v, .f2_v, .f2_pc, .f2_pc2, .f2_hist2, .c1_v, .c1_ofs, .c1_tgt, .npc, .nhist, .ntwo, .ngofs, .npc2, .nhist2);
   tage_mp tage(.clk, .rst, .rpc({npc[63:5], 5'b0}), .rhist(nhist), .rpc2({npc2[63:5], 5'b0}), .rhist2(nhist2), .pred(tpred),
-               .uv(u_v && u_found && u.bt == BT_COND), .upc({u.epc[63:5], 5'b0}), .uhist, .uslot, .utaken(u.taken), .umisp(u.misp));
+               .uv(u_v && u_found && u.bt == BT_COND), .upc({u.epc[63:5], 5'b0}), .uhist, .uslot, .utaken(u.taken), .umisp(u.misp), .unew(u_new && u.bt == BT_COND));
 
   ittage ittage(.clk, .rst, .pc({npc[63:5], 5'b0}), .hist(nhist), .hit(it_v), .tgt(it_t),
                 .pc2({npc2[63:5], 5'b0}), .hist2(nhist2), .hit2(it_v2), .tgt2(it_t2),
@@ -239,8 +237,8 @@ module frontend import ooo_pkg::*; (
   logic [4:0]   tqw, tqr;
   train_t       u;
   hist_t        uhist;
-  logic         u_v, u_found;
-  logic [1:0]   uslot;
+  logic         u_v, u_found, u_new;
+  logic [2:0]   uslot;
   assign u_v = tqw != tqr;
   assign u = tq[tqr[3:0]];
   assign uhist = tqh[tqr[3:0]];
