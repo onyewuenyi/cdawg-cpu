@@ -5,6 +5,7 @@ signature can be compared with the one Sail produces.  Traps are recorded and sk
 so that a wild store cannot change it, and closes a page in the middle of the data.
 SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1"""
 import random, sys
+from irqpass import BEFORE, FIRST, IRQ, TRAP
 seed = int(sys.argv[1]); N = int(sys.argv[2]) if len(sys.argv) > 2 else 150
 R = random.Random(seed); o = []; p = o.append
 EDGE = [0, 1, 2, 3, 7, 8, 15, 16, 31, 63, 127, 128, 255, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, 0xffffffff, 2**63 - 1, 2**63, 2**64 - 1, 2**64 - 2]
@@ -21,8 +22,9 @@ def dw(n):
         e = R.choice([0, 0, 1, 2, 3])
         if e: p(f" .dword {sum((fpv(e) & (1 << (8 << e)) - 1) << k for k in range(0, 64, 8 << e)):#x}"); continue
         p(f" .dword {sum((R.choice([0, 0xff, 0x80, 0x7f, 1]) if R.random() < .4 else R.getrandbits(8)) << 8 * k for k in range(8)):#x}")
+MASK = " andi t0, t0, -139;" if IRQ else ""                              # SIE, MIE and MPIE are not what they are on Sail
 p(""".globl _start
-_start: la t0, trap; csrw mtvec, t0; li t0, 0x6600; csrs mstatus, t0
+_start:""" + FIRST + """ la t0, trap; csrw mtvec, t0; li t0, 0x6600; csrs mstatus, t0
  la s0, begin_signature; la s1, buf
  la t0, hole; srli t0, t0, 2; ori t0, t0, 0x1ff; csrw pmpaddr0, t0
  la t0, _start; srli t0, t0, 2; csrw pmpaddr1, t0; la t0, init; srli t0, t0, 2; csrw pmpaddr2, t0
@@ -100,7 +102,7 @@ for k in range(N):
     if R.random() < .02 and w & 0x7f != 0x77: w ^= 1 << R.randrange(7, 32)
     if R.random() < .03: p(f" csrwi vstart, {R.randrange(1, 9)}")
     p(f" li a0, {0xfeed0000 + k:#x}; csrw mscratch, s0\n .word {w:#010x}\n csrr s0, mscratch; la s1, buf; csrr t0, vstart; csrr t1, vl; csrr t2, vtype; csrr t3, vcsr; csrr t4, fcsr; slli t4, t4, 8; or t3, t3, t4; fsd fa0, 40(s0); csrw vstart, zero")
-    p(" sd t0, 0(s0); sd t1, 8(s0); sd t2, 16(s0); sd t3, 24(s0); sd a0, 32(s0); csrr t0, mstatus; sd t0, 48(s0); addi s0, s0, 56")
+    p(" sd t0, 0(s0); sd t1, 8(s0); sd t2, 16(s0); sd t3, 24(s0); sd a0, 32(s0); csrr t0, mstatus;" + MASK + " sd t0, 48(s0); addi s0, s0, 56")
     for q in sorted({0, vd & 24}): p(f" vs8r.v v{q}, (s0); addi s0, s0, 128")
 p(""" ld t0, 0(s1)
  li t1, 520; mv t2, s1
@@ -109,13 +111,13 @@ p(""" ld t0, 0(s1)
 3: j 3b
 2: la t0, hole; bltu t2, t0, 1b; la t0, hole2; bgeu t2, t0, 1b; mv t2, t0; j 1b
 .align 2
-trap: csrr s0, mscratch; csrr t4, mcause; csrr t5, mepc; csrr t6, mtval; sd t4, 0(s0); sd t5, 8(s0); sd t6, 16(s0); addi s0, s0, 24; csrw mscratch, s0
+trap:""" + TRAP + """ csrr s0, mscratch; csrr t4, mcause; csrr t5, mepc; csrr t6, mtval; sd t4, 0(s0); sd t5, 8(s0); sd t6, 16(s0); addi s0, s0, 24; csrw mscratch, s0
  addi t5, t5, 4; csrw mepc, t5; mret
 .align 8
 init:""")
 dw(64)
 p(".align 12\nbuf:"); dw(512)
 p("hole: .zero 4096\nhole2:"); dw(16)
-p(".align 6\n.globl tohost\ntohost: .dword 0\n.align 6\n.globl begin_signature\nbegin_signature:")
+p(".align 6\n.globl tohost\ntohost: .dword 0\n" + BEFORE + ".align 6\n.globl begin_signature\nbegin_signature:")
 p(f" .zero {N * 408 + 8192}\n.globl end_signature\nend_signature:")
 print("\n".join(o))

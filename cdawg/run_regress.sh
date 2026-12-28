@@ -1,7 +1,8 @@
 #!/bin/bash
-# The full check, 20 to 50 minutes with 11 processes (52 on a busy machine): every architecture test on the big core, selected suites on the mid-size and the
-# small one, random programs and the directed tests on all three, four small cores together, two big and two small ones, one big, one
-# mid-size and two small ones, and the cycle counts.  usage: [SEED=n] [BIG=sim] [SMALL=sim] [MID=sim] [QUAD=sim] [MIXED=sim] [THREE=sim] run_regress.sh
+# The full check, 20 to 50 minutes with 11 processes (52 on a busy machine): every architecture test on the big core, selected suites on
+# the mid-size and the small one; random programs, with and without random interrupts, and the directed tests on all three; four small
+# cores together, two big and two small ones, one big, one mid-size and two small ones, all three with and without random interrupts; and
+# the cycle counts.  usage: [SEED=n] [BIG=sim] [SMALL=sim] [MID=sim] [QUAD=sim] [MIXED=sim] [THREE=sim] run_regress.sh
 # Use a new SEED to test new random programs.  BIG and SMALL name other simulators, such as build-gated/Vcdawg_top.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 cd "$(dirname "$0")" || exit 1
@@ -19,9 +20,11 @@ SIM=$T/mid JOBS=2 part arch-mid ./run_tests.sh I M F D V Zvfh Zvfhmin Zba Zbb Zb
   SIM=$T/big GEN=vflow part vflow-big ./run_vrandom.sh $((s + 200)) 60 60; SIM=$T/small GEN=vflow part vflow-small ./run_vrandom.sh $((s + 300)) 40 60
   SIM=$T/mid GEN=vflow part vflow-mid ./run_vrandom.sh $((s + 600)) 40 60
   SIM=$T/big part vrand-big ./run_vrandom.sh $((s + 400)) 20 60
+  SIM=$T/big part irq-big ./run_irq.sh "$s" 60; SIM=$T/small SET= part irq-small ./run_irq.sh $((s + 100)) 30; SIM=$T/mid SET= part irq-mid ./run_irq.sh $((s + 500)) 30
   part vdot-big ./run_vdot.sh "$T/big"; part vdot-small ./run_vdot.sh "$T/small"; part vdot-mid ./run_vdot.sh "$T/mid"
   part directed-big ./run_directed.sh "$T/big"; part directed-small ./run_directed.sh "$T/small"; part directed-mid ./run_directed.sh "$T/mid"
   SIM=$T/quad part four-cores ./run_mp.sh "$s" 10; SIM=$T/mixed part big-and-small ./run_mp.sh "$s" 10; SIM=$T/three part three-sizes ./run_mp.sh "$s" 10
+  for q in quad mixed three; do SIM=$T/$q IRQ=1 N=10 part irq-$q ./run_mp.sh "$s" 4; done
   part cycles ./run_cycles.sh "$T/big" "$T/small" "$T/mid"; } &
 wait
 # the suites and their sizes must be those of the baseline: a missing test is a failure too

@@ -10,15 +10,17 @@ only from there. [README.md](README.md) describes the design, [SPEC.md](SPEC.md)
 |---|---|---|
 | `make -C cdawg` | build the big core (`small`, `mid`: the other two sizes) | about 1 minute, less when little changed |
 | `make -C cdawg lint` | Verilator lint of the three cores, alone, in fours and in builds of two and three sizes; prints FILE:LINE of new messages only | 3 minutes, nearly all of it for four big cores |
-| `make -C cdawg smoke` | architecture-test sample, random programs and the directed tests (`run_directed.sh`), big core | 1.5 minutes, plus the build |
+| `make -C cdawg smoke` | architecture-test sample, random programs, a few with random interrupts, and the directed tests (`run_directed.sh`), big core | 1.5 minutes, plus the build |
+| `make -C cdawg irq` | interrupts at random moments for programs that know nothing of them (`run_irq.sh`): three cores, then four small ones | about 2 minutes, plus the builds |
 | `make -C cdawg mp` | four small cores, then two big and two small, then one big, one mid-size and two small: ordering, atomics, locks, shared lines, with every load and store checked | 1 minute each, plus the builds |
 | `make -C cdawg cycles` | 37 benchmarks (CoreMark, 15 of our own, 21 of Embench) on the three cores, compared with the baseline | 1.5 minutes |
 | `make -C cdawg gating` | clock gating on against off: traces, assertions, share of cycles that need a clock | 3 minutes, plus 6 builds |
-| `make -C cdawg regress` | everything, the three cores, four small ones, and the builds of two and three sizes | 30 to 40 minutes (33 and 38 in the last two runs, 52 beside other work), less when repeated with an unchanged simulator. Run it in the background |
+| `make -C cdawg regress` | everything, the three cores, four small ones, and the builds of two and three sizes | 30 to 40 minutes (33, 38 and 34 in the last three runs, 52 beside other work), less when repeated with an unchanged simulator. Run it in the background |
 
-Linux: `cdawg/linux/build_image.sh` (Docker, 2 minutes, once), then `cdawg/run_linux.sh linux/image` (5 to 8 minutes; `CMD=workload` in front: a stress test and CoreMark too; `test`: the boot path only, seconds). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
+Linux: `cdawg/linux/build_image.sh` (Docker, 2 minutes, once), then `cdawg/run_linux.sh linux/image` (5 to 8 minutes; `CMD=workload` in front: a stress test and CoreMark too; `test`: the boot path only, seconds; `OPTS="+irq=SEED +irqlines=9"`: random interrupts too). One architecture suite: `cdawg/run_tests.sh Zfh`. One program: `cdawg/build/Vcdawg_top [+stats] [+trace=N] prog.elf`.
 An architecture test that this same simulator has already passed is skipped and counted as "skipped: passed earlier"; any change to the
-simulator or the test runs it again. `RERUN=1` in front of any of these commands runs everything.
+simulator or the test runs it again, and so does another number of build jobs (`BJ=`), which changes the simulator's file but not what
+it does. `RERUN=1` in front of any of these commands runs everything.
 Four cores: `CORES=4`, with `THREADS=4` for long runs (`build-small-quad-t4`); `TIER=mixed`: two big ones (harts 0 and 1) and two small (`build-mixed-quad`); `TIER=three`: one big, one mid-size, two small (`build-three-quad`). One mid-size core: `TIER=mid` (`build-mid`). `+harts=N` starts only the first N; `cdawg/run_scale.sh` compares one with four.
 Variants: `GATING=1` (clock gating on; default off), `ASIC=1` (latch-based gates), `CHECK=1` (assertions, random data in idle gated registers).
 Each has its own folder, such as `build-gated-check`. There is no synthesis or power command: no such tool is installed ([EDA.md](EDA.md)).
@@ -68,7 +70,10 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 - A simulation with `THREADS=4` runs many times slower when other programs use the remaining processors. Run it alone.
 - Table and queue sizes must be powers of two unless the block says otherwise: a 48-entry TLB lost entries without an error (`tlb` now refuses it).
 - A line that many cores want must reach each of them in turn: anything that picks a request in the L2 has to be fair.
-- The checking model does not cover vector results, traps or CSR reads. The architecture tests and `run_vrandom.sh` do.
+- The checking model does not cover vector results, access rights or CSR reads other than those of the trap registers. The architecture
+  tests and `run_vrandom.sh` do. It does follow traps (`tb/trap.h`): a change to a trap CSR in `csr.sv` has to be made there too.
+- `run_irq.sh` cannot interrupt a program that uses MPRV (`mem_pages`, `ctx.c`, `stpair.c`): an MRET in the handler changes its meaning.
+  A program with a trap handler of its own has to pass interrupts on, as `tb/vflow.py` does.
 - Sail is the reference for vector sums, so floating-point reductions add in element order.
 - `vdot4*` is a draft and off until bit 0 of CSR 0x7c0 is set. Only `run_vdot.sh` tests it.
 - `vsetvl` with the type in a register runs alone, so a test that needs vector instructions to overlap must use `vsetvli`:
@@ -77,7 +82,8 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
 - Rename goes on when the group fits, by the counts that `decode_stage` makes (`need_t`). An instruction that takes a new kind of
   entry has to be counted there, or a queue overflows. Assertions in `CHECK=1` builds compare the counts with what is taken.
 - An interrupt can be taken in front of an instruction that is done. One that changes something outside the core, or the core's only copy of
-  something, before it commits has to be in `hfx` (`core`), and must not start in the cycle of `irq_take`. `tb/irqloop.c` tests it.
+  something, before it commits has to be in `hfx` (`core`), and must not start in the cycle of `irq_take`. `run_irq.sh` and
+  `tb/irqloop.c` test it.
 - The second of a pair of stores (`stpair_t`) has no address operation of its own: whatever a store gets from it, such as an address or
   "done", has to be given to both.
 - Two names can share a vector register after a move. Anything that writes vector registers in place has to wait for `vn_ok`.

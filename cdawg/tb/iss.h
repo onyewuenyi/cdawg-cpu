@@ -1,13 +1,15 @@
 // iss.h - small RV64IMAFDC+Zfh/Zfa/Zba/Zbb/Zbc/Zbs/Zicond functional model used to check the core's commits.
-// It fetches, expands and executes independently of the RTL.  Results that depend on timing or on
-// privileged state (CSR reads, device loads) are taken from the RTL; the architecture tests check those.
+// It fetches, expands and executes independently of the RTL, and follows traps and the registers that belong to them (trap.h).  Other
+// CSR reads, device loads and what a vector instruction computes are taken from the RTL; the architecture tests check those.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 #include "fpmodel.h"
 #include "smp.h"
+#include "trap.h"
 typedef uint64_t u64; typedef int64_t s64; typedef uint32_t u32; typedef int32_t s32;
 typedef unsigned __int128 u128; typedef __int128 s128;
 static const u64 RAM_BASE = 0x80000000ull, RAM_SIZE = 128ull << 20;
@@ -17,8 +19,10 @@ struct Iss {
   bool resv; u64 raddr;
   // with several cores: the shared memory, this core's stores that are not in it yet, the one being executed, and what an atomic did
   Smp* g = nullptr; std::deque<Store> pend; Store cur; Atom at; bool rlost = false; std::string bad;
+  Priv priv;
+  struct Dev { int n = 0; bool we = false; u64 pa = 0, d = 0; } dev;       // a scalar load or store that has just gone to a device
   Iss() : ram(RAM_SIZE + 64) {}
-  void reset(u64 p) { memset(x, 0, sizeof x); pc = p; resv = false; fflags = 0; frm = 0; vfp = false; }
+  void reset(u64 e) { memset(x, 0, sizeof x); pc = e; resv = false; fflags = 0; frm = 0; vfp = false; priv = Priv(); }
   bool in(u64 a, int n) const { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
   u64 rd(u64 a, int n) const { u64 v = 0; if (!in(a, n)) return v;
     if (!g) { memcpy(&v, &ram[a - RAM_BASE], n); return v; }
@@ -64,6 +68,7 @@ struct Iss {
   u64 vrd(u64 a, int n, int p) const { if ((a & 4095) + n <= 4096) return rd(tr(a, p), n);
     u64 v = 0; for (int k = 0; k < n; k++) v |= rd(tr(a + k, p), 1) << 8 * k; return v; }
   void vwr(u64 a, u64 v, int n) { if ((a & 4095) + n <= 4096) wr(tr(a, dprv), v, n); else for (int k = 0; k < n; k++) wr(tr(a + k, dprv), v >> 8 * k, 1); }
+  void store(u64 a, u64 v, int n) { if (vin(a, n)) vwr(a, v, n); else dev = {n, true, tr(a, dprv), n == 8 ? v : v & ((1ull << 8 * n) - 1)}; }
   u32 fetch16(u64 a) const { return (u32)rd(trv(a, prv, virt), 2); }
   static u64 sx(u64 v, int b) { return (u64)((s64)(v << (64 - b)) >> (64 - b)); }
   static u32 b(u32 i, int hi, int lo) { return (i >> lo) & ((1u << (hi - lo + 1)) - 1); }
@@ -130,10 +135,30 @@ struct Iss {
   }
   static u64 clmul(u64 a, u64 c, int part) { u128 r = 0; for (int i = 0; i < 64; i++) if (c >> i & 1) r ^= (u128)a << i; return (u64)(r >> (part == 0 ? 0 : part == 1 ? 64 : 63)); }
 
+  // a CSR instruction: what it read has to be right as far as the model knows the register
+  void csr(u32 i, u32 d, u64 v, u64 hv) {
+    int n = priv.reg(i >> 20), op = i >> 12 & 3; u64 know, now = priv.get(n, know);
+    if (d && ((now ^ hv) & know)) { char t[120]; snprintf(t, sizeof t, "CSR %03x reads %llx, not %llx (known bits %llx)", n, (unsigned long long)hv, (unsigned long long)now, (unsigned long long)know); bad = t; }
+    if (op == 1 || b(i, 19, 15)) priv.write(n, op, v); }
+
   struct Out { u32 instr; int rd; u64 val; bool ext; };   // ext: value must come from the RTL
+  u32 next() const { u32 i = fetch16(pc); return (i & 3) == 3 ? i | fetch16(pc + 2) << 16 : expand(i); }
+  // Can the next instruction raise exception c with this address?  Rights and page tables are the core's word; what is judged is whether
+  // the exception belongs to this instruction, or is one that was left over from another
+  bool raises(int c, u64 tval) const {
+    if (c == 0 || c == 1 || c == 12 || c == 20) return tval - pc < 4;                 // of its fetch
+    const u32 i = next(), op = i & 0x7f, f3 = i >> 12 & 7, f7 = i >> 25; const bool st = op == 0x23 || op == 0x27, vec = (op == 7 || op == 0x27) && (f3 == 0 || f3 > 4), hv = op == 0x73 && f3 == 4;
+    if (c == 8) return i == 0x73;
+    if (c == 3) return i == 0x100073;
+    if (c == 2 || c == 22) return (fetch16(pc) & 3) != 3 || !(op == 0x37 || op == 0x17 || op == 0x6f || (op == 0x63 && f3 >> 1 != 1) || (op == 3 && f3 < 7) || (op == 0x23 && f3 < 4) || (op == 0x13 && (f3 & 3) != 1));
+    const bool wr = c == 6 || c == 7 || c == 15 || c == 23, cbo = op == 0x0f && f3 == 2;
+    if (!(st || op == 3 || op == 7 || op == 0x2f || cbo || hv) || wr != (st || cbo || (op == 0x2f && f7 >> 2 != 2) || (hv && f7 & 1))) return false;
+    if (vec || cbo) return true;
+    const int n = 1 << (hv ? f7 >> 1 & 3 : f3 & 3); const u64 a = x[i >> 15 & 31] + (st ? sx(f7 << 5 | (i >> 7 & 31), 12) : op == 3 || op == 7 ? sx(i >> 20, 12) : 0);
+    return (tval - a) << 16 >> 16 < (u64)n; }                    // pointer masking may have changed the upper 16 bits
   // Execute one instruction; hv is the RTL's result, used when the model cannot know it
   Out step(u64 hv) {
-    Out o{0, 0, 0, false}; cur.n = 0;
+    Out o{0, 0, 0, false}; cur.n = 0; dev.n = 0;
     u32 i = fetch16(pc); int len = 2;
     if ((i & 3) == 3) { i |= fetch16(pc + 2) << 16; len = 4; } else i = expand(i);
     o.instr = i;
@@ -156,12 +181,12 @@ struct Iss {
       case 0x63: { bool t = f3 == 0 ? a == c : f3 == 1 ? a != c : f3 == 4 ? (s64)a < (s64)c : f3 == 5 ? (s64)a >= (s64)c : f3 == 6 ? a < c : a >= c;
                    if (t) npc = pc + sx(b(i, 31, 31) << 12 | b(i, 7, 7) << 11 | b(i, 30, 25) << 5 | b(i, 11, 8) << 1, 13); w = false; break; }
       case 0x03: { u64 ad = a + immI; int n = 1 << (f3 & 3);
-                   if (!vin(ad, n)) { o.ext = true; r = hv; } else { r = seen(ad, vrd(ad, n, dprv), hv, n); if (f3 < 3) r = sx(r, 8 * n); } break; }
-      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!vin(ad, n)) { o.ext = true; r = hv; } else { r = seen(ad, vrd(ad, n, dprv), hv, n); if (n < 8) r |= ~0ull << 8 * n; } d += 32; break; }
-      case 0x27: vwr(a + sx(f7 << 5 | d, 12), x[32 + b(i, 24, 20)], 1 << f3); w = false; break;
+                   if (!vin(ad, n)) { o.ext = true; r = hv; dev = {n, false, tr(ad, dprv), 0}; } else { r = seen(ad, vrd(ad, n, dprv), hv, n); if (f3 < 3) r = sx(r, 8 * n); } break; }
+      case 0x07: { u64 ad = a + immI; int n = 1 << f3; if (!vin(ad, n)) { o.ext = true; r = hv; dev = {n, false, tr(ad, dprv), 0}; } else { r = seen(ad, vrd(ad, n, dprv), hv, n); if (n < 8) r |= ~0ull << 8 * n; } d += 32; break; }
+      case 0x27: store(a + sx(f7 << 5 | d, 12), x[32 + b(i, 24, 20)], 1 << f3); w = false; break;
       case 0x43: case 0x47: case 0x4b: case 0x4f: case 0x53: { bool isint;
         r = Fp::exec(i, x[32 + b(i, 19, 15)], x[32 + b(i, 24, 20)], x[32 + (i >> 27)], a, frm, fflags, isint); if (!isint) d += 32; break; }
-      case 0x23: vwr(a + sx(f7 << 5 | d, 12), c, 1 << f3); w = false; break;
+      case 0x23: store(a + sx(f7 << 5 | d, 12), c, 1 << f3); w = false; break;
       case 0x13: case 0x1b: case 0x33: case 0x3b: {
         bool W = op & 8, im = !(op & 0x20); u64 z = im ? immI : c; int m = W ? 31 : 63; u32 k = f7;
         if (im && !W) k &= ~1u;                                   // shift amount bit 5
@@ -237,7 +262,8 @@ struct Iss {
           if (n == 1) fflags = nv & 31; else if (n == 2) frm = nv & 7; else { fflags = nv & 31; frm = nv >> 5 & 7; }
         } else if (f3 == 4 && !(i >> 31)) { if (f7 & 1) w = false; else { r = hv; o.ext = true; } }     // hypervisor loads and stores: from the RTL
         else if (f3 == 4) r = 0;                                      // may-be operations
-        else if (f3) { r = hv; o.ext = true; } else w = false; break;
+        else if (f3) { csr(i, d, f3 & 4 ? b(i, 19, 15) : a, hv); r = hv; o.ext = true; }
+        else { w = false; if (i == 0x30200073) npc = priv.mret(); else if (i == 0x10200073) npc = priv.sret(); else if (i == 0x73 || i == 0x100073) bad = "commits without its trap"; } break;
       default: w = false;
     }
     if (w && d) { x[d] = r; o.rd = d; o.val = r; }

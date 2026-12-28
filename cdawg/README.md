@@ -46,12 +46,14 @@ Which file holds what: [docs/fub_map.md](docs/fub_map.md).
     make TIER=mixed              # two big and two small ones, in build-mixed-quad
     make TIER=three              # one big, one mid-size and two small ones, in build-three-quad
     make mp                      # their test; ./run_scale.sh measures how much faster four are
+    make irq                     # interrupts at random moments, on the three sizes and on four cores
     make CHECK=1 B=build/check   # also checks, whenever the core is empty, that no register is lost or freed twice
     make lint | smoke | cycles | regress   # checks, quickest first; what each does and how long it takes: CLAUDE.md
     ./run_tests.sh [suite ...]   # riscv-arch-test, all suites
     ./run_random.sh SEED COUNT LATENCY
     ./run_vrandom.sh SEED COUNT LATENCY   # random vector programs, compared with Sail, one instruction at a time
     GEN=vflow ./run_vrandom.sh ...        # the same with dense code: loops, mispredicted branches, overlapping stores, faults
+    ./run_irq.sh SEED COUNT      # random programs, vector programs and benchmarks, interrupted at random moments; IRQ=1 ./run_mp.sh: four cores
     ./run_vdot.sh                # the draft dot-product instructions against plain C
     ./run_directed.sh            # directed tests: sums that add to themselves; vector loads that keep part of their old register; pairs of stores; interrupts
     bench/run_vec.sh             # six loops, scalar against vector
@@ -64,10 +66,11 @@ To rebuild the architecture tests after changing the ISA, edit `MISSING` in `mak
 `../addins/riscv-arch-test` run `mise exec -- make CONFIG_FILES=$WALLY/cdawg/act/test_config.yaml`.
 
 Every committed instruction is compared with an independent C++ model (`tb/iss.h`), which
-computes scalar floating-point results and flags with Berkeley SoftFloat and walks the page tables itself. Permissions and traps are
-not modelled there; the architecture tests cover them. Vector results are not modelled either: the architecture tests check them, and
-`run_vrandom.sh` compares whole random programs with Sail. CSR reads and device loads are
-taken from the RTL, so those are covered only by the architecture tests.
+computes scalar floating-point results and flags with Berkeley SoftFloat and walks the page tables itself. It also follows traps
+(`tb/trap.h`): which interrupt has to be taken and how soon, where the core goes on after a trap and after the return from it, what the
+trap registers hold, and that a device sees each access once. Whether an access is permitted is not modelled; the architecture tests
+cover that. Vector results are not modelled either: the architecture tests check them, and `run_vrandom.sh` compares whole random
+programs with Sail. What other CSRs and devices return is taken from the RTL, so that is covered only by the architecture tests.
 
 ## Performance counters
 

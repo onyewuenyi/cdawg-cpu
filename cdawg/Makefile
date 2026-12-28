@@ -7,7 +7,7 @@
 # TIER=mixed builds two big and two small cores with that L2, into build-mixed-quad
 # TIER=three builds one big, one mid-size and two small cores with it, into build-three-quad
 # THREADS=4 makes one simulation use four threads, into build-quad-t4 and so on: for long runs of several cores, such as Linux
-# lint, smoke, mp (four small cores, then two sizes, then three), regress, cycles: checks, quickest first (see CLAUDE.md)
+# lint, smoke, irq (random interrupts), mp (four small cores, then two sizes, then three), regress, cycles: checks (see CLAUDE.md)
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 ROOT := $(abspath ..)
 SHELL := /bin/bash
@@ -39,7 +39,7 @@ FILES = $(filter-out rtl/cdawg_top.sv,$(RTL)) $(COPY) rtl/cdawg_top.sv
 DESIGN := -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-LATCH -Werror-USERFATAL -Irtl/fe -I$(ROOT)/config/shared -I$(ROOT)/config/rv64gc --top-module cdawg_top $(LIBS)
 VFLAGS := --cc --exe --build -j $(or $(BJ),10) -O3 --x-assign fast --x-initial fast -Wno-fatal $(DESIGN) -CFLAGS "-O2 -std=c++17 -Wno-format -I$(SF)/source/include" -LDFLAGS $(SFB)/softfloat.a
 all: $(B)/Vcdawg_top
-$(B)/Vcdawg_top: $(RTL) rtl/fe/vfields.svh tb/main.cpp tb/iss.h tb/smp.h tb/fpmodel.h Makefile make_small_copy.py $(SFB)/softfloat.a $(wildcard $(ROOT)/src/fpu/*.sv $(ROOT)/src/fpu/*/*.sv)
+$(B)/Vcdawg_top: $(RTL) rtl/fe/vfields.svh tb/main.cpp tb/iss.h tb/smp.h tb/fpmodel.h tb/trap.h tb/irqgen.h Makefile make_small_copy.py $(SFB)/softfloat.a $(wildcard $(ROOT)/src/fpu/*.sv $(ROOT)/src/fpu/*/*.sv)
 	$(if $(COPY),./make_small_copy.py $(B)/copy $(CORE))
 	$(if $(filter three,$(TIER)),./make_small_copy.py --mid $(B)/copy-mid $(CORE))
 	verilator $(VFLAGS) $(TDEF) --Mdir $(B) $(FILES) tb/main.cpp
@@ -65,6 +65,12 @@ mp: quad mixed three
 	./run_mp.sh
 	SIM=build-mixed-quad/Vcdawg_top ./run_mp.sh
 	SIM=build-three-quad/Vcdawg_top ./run_mp.sh
+# interrupts at random moments: the three cores, then four small ones
+irq: all small mid quad
+	./run_irq.sh
+	SIM=build-small/Vcdawg_top ./run_irq.sh
+	SIM=build-mid/Vcdawg_top ./run_irq.sh
+	IRQ=1 N=15 ./run_mp.sh
 smoke: all
 	./run_smoke.sh
 regress: lint all small mid quad mixed three
@@ -86,4 +92,4 @@ print-lint:
 	@echo $(DESIGN) $(FILES)
 clean:
 	rm -rf build build-small build-quad build-quad-t4 build-small-quad-t4 build-small-quad build-quad-check build-small-quad-check build-mixed-quad build-mixed-quad-t4 build-mixed-quad-check build-gated build-gated-asic-check build-gated-check build-small-gated build-small-gated-asic-check build-small-gated-check build-mid build-three-quad
-.PHONY: all small mid quad mixed three mp lint smoke regress cycles gating print-core print-lint clean
+.PHONY: all small mid quad mixed three mp irq lint smoke regress cycles gating print-core print-lint clean

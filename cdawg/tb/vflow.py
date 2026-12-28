@@ -2,12 +2,13 @@
 """Dense random vector code.  usage: vflow.py SEED [BLOCKS] > prog.S
 vrand.py looks at one instruction at a time; this one runs them back to back, with dependences, loops, branches that
 mispredict, stores that overlap later loads, and accesses that cross lines and run into a forbidden page.  Traps are skipped.
-Registers are dumped after each block.  With TU=1 every vector type is tail- and mask-undisturbed.
+Registers are dumped after each block.  With TU=1 every vector type is tail- and mask-undisturbed.  IRQ=1 is for run_irq.sh.
 SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1"""
 import os, random, sys
+from irqpass import BEFORE, FIRST, TRAP
 R = random.Random(int(sys.argv[1])); NB = int(sys.argv[2]) if len(sys.argv) > 2 else 14; TU = os.environ.get("TU") == "1"; p = print
 p(""".globl _start
-_start: la t0, trap; csrw mtvec, t0; li t0, 0x6600; csrs mstatus, t0
+_start:""" + FIRST + """ la t0, trap; csrw mtvec, t0; li t0, 0x6600; csrs mstatus, t0
  la s0, sig; la s1, buf
  la t0, hole; srli t0, t0, 2; ori t0, t0, 0x1ff; csrw pmpaddr0, t0
  la t0, _start; srli t0, t0, 2; csrw pmpaddr1, t0; la t0, init; srli t0, t0, 2; csrw pmpaddr2, t0
@@ -116,10 +117,10 @@ p(""" vsetvli t0, zero, e8, m8, tu, mu; li t1, 32; mv t2, s1
  la t0, tohost; li t1, 1; sd t1, 0(t0)
 3: j 3b
 .align 2
-trap: csrr t4, mepc; csrr t5, mcause; csrr t6, mtval; add s5, s5, t5; csrw vstart, zero; addi t4, t4, 4; csrw mepc, t4; mret
+trap:""" + TRAP + """ csrr t4, mepc; csrr t5, mcause; csrr t6, mtval; add s5, s5, t5; csrw vstart, zero; addi t4, t4, 4; csrw mepc, t4; mret
 .align 8
 init:""")
 for n, name in ((64, None), (512, "buf")):
     if name: p(f".align 12\n{name}:")
     for _ in range(n): p(f" .dword {R.choice([R.getrandbits(64), R.getrandbits(8), sum(R.randrange(0x3f000000, 0x41000000) << s for s in (0, 32)), 0x3ff0000000000000 + R.getrandbits(53)]):#x}")
-p(f"hole: .zero 4096\n.align 6\n.globl tohost\ntohost: .dword 0\n.align 6\n.globl begin_signature\nbegin_signature:\nsig: .zero {NB * 544 + 4096}\n.globl end_signature\nend_signature:")
+p(f"hole: .zero 4096\n.align 6\n.globl tohost\ntohost: .dword 0\n{BEFORE}.align 6\n.globl begin_signature\nbegin_signature:\nsig: .zero {NB * 544 + 4096}\n.globl end_signature\nend_signature:")

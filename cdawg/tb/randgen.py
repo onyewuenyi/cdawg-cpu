@@ -3,9 +3,11 @@
 
 Aliasing loads/stores of mixed sizes in a tiny region (plus far lines that conflict in the L1),
 unpredictable forward branches, nested loops, calls, atomics, divides and long dependence chains.
-Correctness is judged by the harness's lock-step model.   usage: randgen.py SEED > out.S
+Correctness is judged by the harness's lock-step model.   usage: [IRQ=1] randgen.py SEED > out.S
+IRQ=1 is for run_irq.sh, which interrupts the program: it then also uses devices, switches interrupts off and on, takes exceptions and
+waits in loops that only an interrupt ends.
 SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1"""
-import random, sys
+import os, random, sys
 R = random.Random(int(sys.argv[1]))
 regs = [f"x{i}" for i in range(8, 32) if i not in (26, 27)]     # x26: data base, x27: loop counter
 rr = lambda: R.choice(regs + ["x0"])
@@ -74,8 +76,30 @@ def remap():                                                         # point a p
 def switch():                                                        # change address space, invalidating nothing
     a, b, c = R.sample(regs, 3); n = R.randrange(2)
     e(f"la {a}, {['pt2', 'pt2b'][n]}"); e(f"srli {a}, {a}, 12"); e(f"li {b}, {8 << 60 | (n + 1) << 44}"); e(f"or {a}, {a}, {b}"); e(f"csrw satp, {a}")
+IRQ = os.environ.get("IRQ") == "1"; AREA = 0x87ff2000                  # what irq_handler.S has for the program
+IRW = R.choice([.02, .05, .1]) if IRQ else 0; busy = False
+def irqop(depth):
+    global lab, busy
+    p = R.random(); a, b = R.sample(regs, 2); st, sc, ie = ("sstatus", "s", 2) if VM else ("mstatus", "m", 8)
+    if p < .35:                                                      # the timer, the interrupt controller and the serial port
+        n, k = R.choice([(0x200bff8, "d"), (0x200bffc, "wu"), (0x2004000, "d"), (0xc001000, "w"), (0xc000000 + 4 * R.randrange(11, 32), "w"), (0x10000005, "bu")])
+        e(f"li {a}, {n}"); e(f"l{k} {R.choice([a, b])}, 0({a})")
+    elif p < .45: e(f"li {a}, {0xc000000 + 4 * R.randrange(11, 32)}"); e(f"sw {b}, 0({a})")
+    elif p < .52: e("wfi")
+    elif p < .57: e("fence.i")
+    elif p < .67: e(f"csrr {a}, {R.choice([st, sc + 'epc', sc + 'cause', sc + 'tvec', sc + 'tval', sc + 'ie'])}")
+    elif p < .78: e(R.choice(["ecall", "csrrw x0, 0x5c0, x0", f"ld {a}, 0(x0)", f"sd {a}, 8(x0)"]))       # each 4 bytes long
+    elif p < .89 and not busy:                                       # interrupts off for a while
+        busy = True; e(f"csrci {st}, {ie}")
+        for _ in range(R.randrange(1, 9)): op(max(depth, 2))
+        e(f"csrsi {st}, {ie}"); busy = False
+    elif not busy:                                                   # the handler returns to where the first word of its area says
+        busy = True; lab += 1; l = lab; e(f"li {a}, {AREA}"); e(f"la {b}, w{l}"); e(f"sd {b}, 0({a})"); out.append(f"v{l}:")
+        for _ in range(R.choice([0, 1, 2, 3, 5, 9])): op(max(depth, 2))
+        e(f"j v{l}"); out.append(f"w{l}:"); busy = False
 def op(depth):
     global lab
+    if IRQ and R.random() < IRW: return irqop(depth)
     if VM and R.random() < .004: return remap()
     if VM and R.random() < .01: return switch()
     if R.random() < FPW: return fpop()
@@ -116,13 +140,16 @@ _start:
   la sp, stack""")
 for i, r in enumerate(regs): e(f"li {r}, {R.choice([R.getrandbits(64), R.getrandbits(12), R.getrandbits(32), i])}")
 e("li x5, 0x2000"); e("csrs mstatus, x5")
+if IRQ: e(f"li x5, {AREA}"); e("li x6, 0xaaa4"); e("sd x6, 8(x5)")     # exceptions that the handler skips: those of irqop
 if VM:                                                               # x26 sits 32 bytes before a page boundary
+    if IRQ: e("csrci mstatus, 8")                                    # an interrupt would change mepc and the mode to return to
     e("li x5, -1"); e("csrw pmpaddr0, x5"); e("li x5, 0x1f"); e("csrw pmpcfg0, x5")
     def pte(tab, i, tgt, fl): e(f"la x5, {tgt}"); e("srli x5, x5, 2"); e(f"ori x5, x5, {fl}"); e(f"la x6, {tab}"); e(f"sd x5, {8 * i}(x6)")
     pte("pt2", 1, "pt1", 1); pte("pt1", 0, "pt0", 1)
     e("li x5, 0x200000ef"); e("la x6, pt2"); e("sd x5, 16(x6)")        # 1 GiB identity page over RAM
     pte("pt2b", 1, "pt1b", 1); pte("pt1b", 0, "pt0b", 1)
     e("li x5, 0x200000ef"); e("la x6, pt2b"); e("sd x5, 16(x6)")       # RAM is a global page in both spaces
+    if IRQ: e("li x5, 0xe7"); e("la x6, pt2"); e("sd x5, 0(x6)"); e("la x6, pt2b"); e("sd x5, 0(x6)")      # devices
     for i in range(3): pte("pt0b", i, f"data-2048+{4096 * R.randrange(3)}", 0xcf)
     for i in range(3): pte("pt0", i, f"data-2048+{4096 * R.randrange(3)}", 0xcf)
     e("la x5, pt2"); e("srli x5, x5, 12"); e("li x6, (8 << 60) | (1 << 44)"); e("or x5, x5, x6"); e("csrw satp, x5"); e("sfence.vma")

@@ -15,7 +15,7 @@ typedef unsigned long u64; typedef unsigned int u32; typedef unsigned char u8;
 #define RD(x) (*(volatile __typeof__(x)*)&(x))
 #define SEL(a, b) (*(volatile u64*)(k ? &a.v : &b.v))
 asm(".section .text.init, \"ax\"; .globl _start; _start: li t0, 0x6600; csrs mstatus, t0; csrwi menvcfg, 0; li t0, 0xf0; csrs menvcfg, t0; csrr a0, mhartid; la sp, stacks; addi t1, a0, 1; slli t1, t1, 14;"
-    "add sp, sp, t1; la t0, trap; csrw mtvec, t0; j main; .align 2;"
+    "add sp, sp, t1; csrr t0, mtvec; bnez t0, 1f; la t0, trap; csrw mtvec, t0; 1: j main; .align 2;"      // run_irq.sh has its own handlers
     "trap: addi sp, sp, -16; sd t0, 0(sp); sd t1, 8(sp); csrr t0, mcause; bgez t0, 1f; csrr t0, mhartid; slli t0, t0, 2; li t1, 0x2000000; add t0, t0, t1;"
     "sw x0, 0(t0); lw t1, 0(t0); ld t0, 0(sp); ld t1, 8(sp); addi sp, sp, 16; mret; 1: li a0, 99; j fail; .text");
 volatile u64 tohost __attribute__((section(".tohost"), aligned(64)));

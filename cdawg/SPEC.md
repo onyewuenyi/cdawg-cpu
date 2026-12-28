@@ -611,6 +611,35 @@ it (`tb/stpair.c`, `tb/irqloop.c`). Neither the architecture tests nor the Linux
   was thrown away, and the load ran again afterwards. A claim from the interrupt controller takes the interrupt away, so a lost claim is
   an interrupt that nobody serves. Under timer interrupts 40 to 103 cycles apart, 411 of 2,000 claims were lost; now none is.
 
+**A test for bugs of that kind** (2026-12-27, `run_irq.sh`). Both bugs needed an interrupt in one particular cycle, and no check varied
+that. The new one runs programs that know nothing of interrupts: random ones, vector programs whose results must be those of Sail, and
+benchmarks, unmodified. The harness raises the four interrupt lines of each core at random moments, half of them a few cycles after
+something chosen, such as a cache miss or an access to a device (`tb/irqgen.h`). A small program loaded beside the other one starts it
+and serves the interrupts without a trace (`tb/irq_handler.S`). It starts the benchmarks in M-mode, S-mode, U-mode and as the guest of a
+hypervisor, all but the first with paging.
+
+The checking model used to accept any address after a trap, so an interrupt that skipped or repeated an instruction could pass. It now
+follows the privileged state itself (`tb/trap.h`), in every run of the simulator: which interrupt has to be taken, that one that is due
+is taken within 20,000 cycles, where the core goes on after a trap, an MRET or an SRET, what the trap registers read, that an exception
+belongs to the instruction it stops, and that a device sees each access once and in order.
+
+| Core | Programs that fail | Interrupts taken |
+|---|---|---|
+| Big, before the two bugs were fixed | 25 of 56, some for each bug | 6,531 |
+| Big, with one of 13 planted faults | 2 to 40 of 40, so each is found | 128 to 7,952 |
+| Big, small, mid-size | none of 836 | 220,800 |
+| Big, with assertions and clock gating | none of 56 | 18,436 |
+| Four cores: small, two sizes, three sizes | none of 24 | 108,272 |
+
+A 14th planted change had no effect: the core guards twice against interrupting a system instruction that is done. With seven of the
+faults the interrupts were also tried without aiming, on 80 programs each. Aimed ones made at least as many programs fail with about half
+as many interrupts, 14 against 9 where the difference was largest.
+
+The longest wait was 8,394 cycles, for an integer vector divide of 128 bytes, which takes 8,458: it runs one element at a time and is not
+interrupted. A gather whose elements all miss the caches could take longer; that was not measured. Not covered: programs that translate data addresses
+through MPRV (`mem_pages`, `ctx.c`, `stpair.c`), because an MRET in a handler changes what MPRV means, and interrupts from a performance
+counter that overflows, which the model accepts at any time.
+
 ## Three sizes from one source
 
 `rtl/common/ooo_pkg.sv` holds all three. The big core is 8 wide, the mid-size core (`TIER=mid`) 6 and the small one (`TIER=small`) 4, from decode to
@@ -737,14 +766,18 @@ before); the mid-size core alone was not measured on it. Linux has not been boot
 - [x] Programs under Linux, on both cores: `linux/stress.c` (10 self-checking tests: task switches with integer, floating-point and
       vector state, copy on write, protection faults, 2 MiB pages, pipes, code written at run time, signals, threads, files, running
       programs) and CoreMark, whose results are correct (30 iterations: big 106 ms, small 135 ms at 30 MHz; too short for a
-      score, and not the bare-metal build). The model takes the privilege mode, page table base and trap targets from the core, so
-      wrong traps are caught by the stress test's own checks, not by the model.
+      score, and not the bare-metal build). In these runs the model took the privilege mode and trap targets from the core, so only the
+      stress test's own checks would have caught a wrong trap. Since 2026-12-27 the model follows both itself.
       Run again on 2026-12-26 after the changes under "Wider after all", with the kernel for several cores: all 10 tests pass on the big and
       the small core (56,910,359 and 63,761,560 cycles with the boot and CoreMark), and CoreMark's results are correct, in 119 ms and 143 ms.
       That is not to be compared with the 106 and 135 ms above, which an earlier kernel gave; the core before these changes has not been
       run on this one. Without Linux, built with the same options, CoreMark takes 10.7% and 12.5% fewer cycles than before them.
       Run again on 2026-12-27, after the fifth branch, the interrupt fixes and the pairs of stores, with the same kernel and programs: all
       10 tests pass on the big and the small core (53,072,005 and 60,946,341 cycles), and CoreMark's results are correct, in 84 ms and 119 ms.
+      And once more with the model that follows traps, and with software interrupts for M and external ones for S at random moments
+      besides Linux's own (`OPTS="+irq=77 +irqlines=9"`, 78 on the small core): all 10 tests pass on both and CoreMark's results are
+      correct, with 157,052 and 161,476 interrupts, none of them waiting longer than 682 cycles (96,347,171 and 107,989,571 cycles,
+      since memory and devices take random times too).
 - [x] Linux on four small cores: all four come online, 36,520,851 cycles to log in and run a command, 212,949,644 instructions
       checked (25 minutes to simulate with four threads). The kernel is
       now built for several cores, which makes it longer to boot on one: big 28,704,616 cycles, small 32,456,740. With the earlier kernel the
@@ -795,6 +828,9 @@ fix could recover, not a forecast. Those not dated 2026-12-26 were counted befor
       wrong path.
 - [x] 256 vector registers instead of 128 on the big core (2026-12-25, see "Ideas from Apple's cores").
 - [ ] Sum vectors in any order where the standard allows it (`vfredusum`).
+- [ ] Let interrupts into vector instructions that run one element at a time. An integer divide of 128 bytes takes 8,458
+      cycles, and an interrupt waits until it is done. The standard lets such an instruction stop between two elements and go on from
+      `vstart`.
 - [x] `+stats` counted each piece of a vector instruction when it was dispatched, and the instruction once when it committed, so part
       of the committed work of vector code was printed as "wrong path". It now counts pieces at both ends (2026-12-26).
 - [ ] Hold more work during cache misses by setting aside instructions that wait on one, instead of a bigger window. Random and
