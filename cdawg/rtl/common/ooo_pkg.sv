@@ -240,6 +240,10 @@ package ooo_pkg;
   typedef enum logic [2:0] {BT_COND, BT_JAL, BT_CALL, BT_RET, BT_IND, BT_ICALL} btype_t;
   typedef enum logic [3:0] {FU_ALU, FU_BR, FU_MUL, FU_DIV, FU_LD, FU_ST, FU_SYS, FU_NONE, FU_FP, FU_FDIV, FU_V} fu_t;
 
+  // Two neighbouring stores to neighbouring places share one address operation.  The older one makes both addresses, and the other
+  // store's is the higher (up) or the lower (dn) one; 2ND: the address comes with the store before
+  typedef enum logic [1:0] {SP_NO, SP_UP, SP_DN, SP_2ND} stpair_t;
+
   typedef enum logic [5:0] {
     A_ADD, A_SUB, A_SLL, A_SRL, A_SRA, A_SLT, A_SLTU, A_XOR, A_OR, A_AND, A_LINK,
     A_SH1ADD, A_SH2ADD, A_SH3ADD, A_ANDN, A_ORN, A_XNOR, A_CLZ, A_CTZ, A_CPOP,
@@ -304,6 +308,7 @@ package ooo_pkg;
     logic [63:0]  ptgt;
     btype_t       bt;
     logic [1:0]   msize;
+    stpair_t      pr;
     logic         muns;
     logic         fbox;        // NaN-box a narrow load
     logic         exc;
@@ -361,8 +366,8 @@ package ooo_pkg;
   // L2 to L1D: a line, which may be written (wr), or a probe: give up the line (inv) or only the right to write it
   typedef struct packed {logic pr, inv, wr; logic [5:0] id; logic [511:0] d;} l1r_t;
   // for the test harness: a write of the data cache by a store or atomic (ns: by the instruction at the head; z: clear the line; x: the
-  // bytes past the end of the line go to line l2), and one by the page walker
-  typedef struct packed {logic v, ns, z, x; logic [63:0] a; logic [57:0] l2; logic [127:0] d; logic [15:0] bm; logic pv; logic [63:0] pa, pd;} memw_t;
+  // bytes past the end of the line go to line l2; two: by two stores at once), and one by the page walker
+  typedef struct packed {logic v, ns, z, x, two; logic [63:0] a; logic [57:0] l2; logic [127:0] d; logic [15:0] bm; logic pv; logic [63:0] pa, pd;} memw_t;
   function automatic logic isys(input uop_t u); return u.fu == FU_SYS; endfunction
   function automatic logic isser(input uop_t u); return u.fu == FU_SYS && sysop_t'(u.op[4:0]) == S_VEC; endfunction     // vector instruction for the serial unit
   function automatic logic vlong(input uop_t u); return u.op[2:0] > 3'(VO_PRM); endfunction      // vector operation of four cycles, not two

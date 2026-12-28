@@ -162,15 +162,20 @@ int main(int argc, char** argv) {
             else { memcpy(&q.old, &smp.mem[a - RAM_BASE], q.n); for (int k = 0; k < q.n; k++) smp.write(a + k, (uint8_t)(q.neu >> 8 * k)); lose(a); }
           } else {
             for (int k = 0; k < 16; k++) if (bm >> k & 1) { u64 o = (a & 63) + k; s.add(o < 64 ? a + k : l2 + o - 64, (uint8_t)el(t.mw_d, 16 * h + k, 8)); }
-            if (check && res < 0 && (m.pend.empty() || !(m.pend.front() == s))) { char b[300]; bool z = m.pend.empty();
+            size_t two = 1 + el(t.mw_two, h, 1); if (two == 2 && m.pend.size() > 1) { m.pend[1] = m.pend[0].with(m.pend[1]); m.pend.pop_front(); two = 1; }
+            if (check && res < 0 && (m.pend.size() < two || !(m.pend.front() == s))) { char b[300]; bool z = m.pend.empty();
               snprintf(b, sizeof b, "hart %d writes the cache at cycle %llu: %d bytes at %llx; its oldest waiting store: %d bytes at %llx, %s", h, cyc, s.n, s.pa[0],
                 z ? 0 : m.pend.front().n, z ? 0 : m.pend.front().pa[0], !z && m.pend.front().n == s.n && !memcmp(m.pend.front().pa, s.pa, 8 * s.n) ? "other data" : "another place"); why = b; res = 2; }
             if (!m.pend.empty()) m.pend.pop_front();
             for (int k = 0; k < s.n; k++) { smp.write(s.pa[k], s.b[k]); lose(s.pa[k]); } } } }
-      for (int h = 0; h < NC; h++) if (el(t.st_v, h, 1) && e.tohost && el(t.st_addr, h, 64) == e.tohost && (el(t.st_data, h, 64) & 0xffffffff)) {
-        u64 d = el(t.st_data, h, 64);
-        if (el(t.st_size, h, 2) == 3 && d >> 48 == 0x0101) putchar((int)(d & 255));
-        else if (d & 1) { res = (d & 0xffffffff) == 1 ? 0 : 1; if (res) why = "tohost = " + std::to_string(d & 0xffffffff); } }
+      auto host = [&](u64 d, bool dw) {        // a store to tohost prints a character or ends the program
+        if ((u32)d && dw && d >> 48 == 0x0101) putchar((int)(d & 255));
+        else if (d & 1) { res = (u32)d == 1 ? 0 : 1; if (res) why = "tohost = " + std::to_string((u32)d); } };
+      if (e.tohost && t.io_v && t.io_we && t.io_addr == e.tohost) host(t.io_wd, t.io_size == 3);
+      for (int h = 0; h < NC; h++) if (e.tohost && el(t.mw_v, h, 1) && !el(t.mw_ns, h, 1)) {      // maybe written together with its neighbour
+        u64 at = e.tohost - el(t.mw_a, h, 64), d = 0; u32 bm = at < 16 ? (u32)el(t.mw_bm, h, 16) >> at & 255 : 0;
+        for (int k = 0; k < 8; k++) if (bm >> k & 1) d |= el(t.mw_d, 16 * h + (int)at + k, 8) << 8 * k;
+        if (bm & 1) host(d, bm == 255); }
       if (win == 1) { memset(ev, 0, sizeof ev); memset(td, 0, sizeof td); noiss = 0; disp = comm = bus = rds = wrs = occ = 0; cyc0 = cyc; inst0 = inst; win = 0; }
       if (win != 2) { cyc1 = cyc + 1; inst1 = inst;
       for (int k = 0; k < 18; k++) ev[k] += el(t.ev, k < 16 ? k : 16 * (NC - 1) + k, 1);       // of core 0 and the L2

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 struct Smp {
@@ -23,6 +24,9 @@ struct Smp {
 // one store on its way from commit to the cache, byte by byte, as it may cross a page
 struct Store { int n = 0; uint64_t pa[16]; uint8_t b[16];
   void add(uint64_t p, uint8_t v) { if (n < 16) { pa[n] = p; b[n++] = v; } }
-  bool operator==(const Store& o) const { return n == o.n && !memcmp(pa, o.pa, 8 * n) && !memcmp(b, o.b, n); } };
+  bool operator==(const Store& o) const { return n == o.n && !memcmp(pa, o.pa, 8 * n) && !memcmp(b, o.b, n); }
+  // with the next store, when both are written at once: in the order of the addresses, and empty if that is more than 16 bytes
+  Store with(const Store& y) const { std::map<uint64_t, uint8_t> m; Store r; for (int k = 0; k < n; k++) m[pa[k]] = b[k]; for (int k = 0; k < y.n; k++) m[y.pa[k]] = y.b[k];
+    if (m.size() <= 16) for (auto& e : m) r.add(e.first, e.second); return r; } };
 // what the instruction at the head of the reorder buffer did to memory: an atomic or SC reads and writes at once
 struct Atom { bool v = false, z = false; uint64_t pa = 0, old = 0, neu = 0; int n = 0; };

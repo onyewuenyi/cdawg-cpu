@@ -43,9 +43,6 @@ module core import ooo_pkg::*; import cvw::*; (
   output logic               tr_trap, tr_int,
   output logic [4:0]         tr_cause,
   output logic [63:0]        tr_tval,
-  output logic               st_v,
-  output logic [63:0]        st_addr, st_data,
-  output logic [1:0]         st_size,
   output logic [63:0]        tr_vsatp, tr_hgatp,
   output logic               tr_virt, tr_dvirt,
   output logic [1:0]         tr_dpmm,
@@ -126,8 +123,9 @@ module core import ooo_pkg::*; import cvw::*; (
   logic [6:0]     vstart;
   logic [8:0]     avt, ck_vt;                // {vill, vtype}: committed; at the branch being recovered
   logic           vser;                      // an operation gave up: run its instruction serially
+  logic           solo;                      // a pair of stores faulted: run them one by one
   need_t          need;
-  decode_stage dec(.clk, .rst, .flush(fe_redir.valid), .vt_rec(cf ? avt : ck_vt), .ibo, .ibv, .ibpop, .fs, .vs, .frm, .vstart, .dot_en, .vund, .vser, .ren_go, .dqv, .dq, .need);
+  decode_stage dec(.clk, .rst, .flush(fe_redir.valid), .vt_rec(cf ? avt : ck_vt), .ibo, .ibv, .ibpop, .fs, .vs, .frm, .vstart, .dot_en, .vund, .vser, .solo, .ren_go, .dqv, .dq, .need);
 
   // ------------------------------------------------------------------ rename state
   lqid_t          lq_tail, lq_head;
@@ -193,7 +191,7 @@ module core import ooo_pkg::*; import cvw::*; (
         for (int j = 0; j < i; j++) if (dqv[j] && ru[j].rdv && !ru[j].mv && ru[j].pd == rs_t[i][k]) er[i][k] = rk[j];
       end
       ev_i[i] = ren_go && dqv[i] && ru[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV};
-      ev_m[i] = ren_go && dqv[i] && ru[i].fu inside {FU_LD, FU_ST};
+      ev_m[i] = ren_go && dqv[i] && ru[i].fu inside {FU_LD, FU_ST} && ru[i].pr != SP_2ND;
       ev_s[i] = ren_go && dqv[i] && ru[i].fu == FU_ST;
       ep_i[i] = ru[i].fu == FU_BR ? NI'(3) : ru[i].fu inside {FU_MUL, FU_DIV} ? NI'(1 << NALU) : NI'((1 << NALU) - 1);
       ep_m[i] = ru[i].fu == FU_ST ? (NLD+1)'(1 << NLD) : (NLD+1)'((1 << NLD) - 1);
@@ -497,7 +495,7 @@ module core import ooo_pkg::*; import cvw::*; (
   // ------------------------------------------------------------------ memory
   logic  [NLD:0] lw_v;                                  // vector load about to deliver its data
   logic  [NLD:0] wb_v, wb_rdv, lx_v, lx_pf;  preg_t [NLD:0] wb_p;  xlen_t [NLD:0] wb_d, lx_tval;  robid_t [NLD:0] wb_rob, lx_rob;
-  logic          sta_v;  robid_t sta_rob;
+  logic  [1:0]   sta_v;  robid_t [1:0] sta_rob;           // stores whose address is known
   logic  [1:0]   viol_v; robid_t [1:0] viol_rob; logic [NLQ-1:0] lost_v; robid_t [NLQ-1:0] lost_rob;
   logic  [3:0]   cm_ld, cm_st;
   logic          ns_v, ns_done, ns_exc, sq_idle, io_busy;
@@ -529,7 +527,7 @@ module core import ooo_pkg::*; import cvw::*; (
     .ns_size(hop == S_VEC ? vm_size : hl_mis ? 2'd0 : hu.msize), .ns_addr(ns_a), .ns_wd(hop == S_VEC ? vm_wd : y_hv ? sb >> {hl_k, 3'b0} : sb), .ns_done, .ns_exc, .ns_cause, .ns_rd, .sq_idle, .io_busy,
     .io_v, .io_we, .io_addr, .io_wd, .io_size, .io_ack, .io_rd, .l2_v(d_v), .l2_we(d_we), .l2_line(d_line), .l2_wd(d_wd),
     .l2_id(d_id), .l2_rdy(d_rdy), .l2_m(d_m), .l2_sp(d_sp), .l2_wk(d_wk), .hartid, .mw, .lr_v(dr_v), .lr(dr), .lr_rdy(dr_rdy), .ev_dmiss(ev[2]), .ev_pf(ev[3]), .ev_fwd(ev[4]),
-    .vs_v(tr_vst), .vs_a(tr_vsa), .vs_d(tr_vsd), .vs_s(tr_vss), .dr_v(st_v), .dr_addr(st_addr), .dr_data(st_data), .dr_size(st_size));
+    .vs_v(tr_vst), .vs_a(tr_vsa), .vs_d(tr_vsd), .vs_s(tr_vss));
 
   // ------------------------------------------------------------------ system operations, run at the head
   typedef enum logic [1:0] {Y_IDLE, Y_EX, Y_DONE} yst_t;
@@ -737,7 +735,7 @@ module core import ooo_pkg::*; import cvw::*; (
   end
 
   // ------------------------------------------------------------------ results to the reorder buffer
-  localparam int NDN = NALU + 1 + 1 + NFP + 1 + 2*(NLD+1) + 2*NVX + 1 + 1;
+  localparam int NDN = NALU + 1 + 1 + NFP + 1 + 2*(NLD+1) + 2*NVX + 1 + 2;
   localparam int NFF = NFP + 1 + NVX + 1;
   localparam int NBN = NVX + NLD + 1;
   logic [NDN-1:0]  dn_v;  robid_t [NDN-1:0] dn_rob;
@@ -771,7 +769,7 @@ module core import ooo_pkg::*; import cvw::*; (
       ff_v[NFP+1+p] = dn_v[k]; ff_rob[NFP+1+p] = g[p][4].rob; ff_d[NFP+1+p] = vfl4[p]; k = k + 1;
     end
     dn_v[k] = fr_done; dn_rob[k] = fr_u.rob; ff_v[NFF-1] = fr_done; ff_rob[NFF-1] = fr_u.rob; ff_d[NFF-1] = fr_fl; k = k + 1;
-    dn_v[k] = sta_v;   dn_rob[k] = sta_rob;
+    for (int p = 0; p < 2; p++) begin dn_v[k] = sta_v[p]; dn_rob[k] = sta_rob[p]; k = k + 1; end
     for (int p = 0; p < NSTD; p++) sd_rob[p] = rs[p].rob;
   end
   rob #(.ND(NDN), .NF(NFF), .NB(NBN)) rob(.clk, .rst, .ren_go, .dqv, .dq, .need(need.gr), .rid, .ok(rob_ok), .gok(rob_gok), .ru, .dn_v, .dn_rob, .ff_v, .ff_rob, .ff_d, .br_v(bq_v), .br_taken(ex_taken[1:0]), .br_misp(bmis), .br_rob(bq_rob), .br_tgt(ex_tgt[1:0]),
@@ -801,7 +799,7 @@ module core import ooo_pkg::*; import cvw::*; (
 
   always_ff @(posedge clk)
     if (rst) begin
-      sv_v <= 0; vser <= 0; prdy <= '1; ftq_head <= 0;
+      sv_v <= 0; vser <= 0; solo <= 0; prdy <= '1; ftq_head <= 0;
     end else begin
       for (int w = 0; w < NW; w++) if (wk_v[w]) prdy[wk_p[w]] <= 1;
 
@@ -814,8 +812,11 @@ module core import ooo_pkg::*; import cvw::*; (
       else if (sv_v && sv_cm) sv_v <= 0;
       else if (ren_go) for (int i = 0; i < DW; i++) if (dqv[i] && isser(ru[i])) begin sv_v <= 1; sv_rob <= ru[i].rob; end
       if (trap) vser <= 0;
-      else if (cflush && nc == 0 && cr[0].bnc && !cr[0].exc) vser <= 1;
+      else if (cflush && nc == 0 && cr[0].bnc && !cr[0].exc && cw[0].isv) vser <= 1;
       else for (int i = 0; i < CW; i++) if (cv[i] && isser(cw[i])) vser <= 0;
+      // until something commits: that is the first of the two
+      if (trap || |cv) solo <= 0;
+      else if (cflush && cr[0].bnc && !cr[0].exc && !cw[0].isv) solo <= 1;
     end
 
   logic recov;                              // refilling after a squash

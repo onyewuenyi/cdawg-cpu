@@ -12,7 +12,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 | 384-entry fused ROB (1,536 only if every entry holds four instructions) | 128 groups of up to 4 instructions (512 only if every group is full), the registers they write in a separate log | part |
 | 8-table TAGE, 2,048 BTB, 64 RAS, 4K indirect predictor | 6 tables, 4,096 BTB and 64 for a fifth branch in a block, 32 RAS, 1,024-entry indirect predictor | part |
 | 2K-op micro-op cache, loop streaming | - | todo |
-| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it; lui+addi and auipc+addi become one constant at rename, so a jalr or load after them does not wait | part |
+| Fusion: lui+addi, auipc+jalr, load/store pairs, compare-branch | a load absorbs the add, addi or shift-and-add before it; lui+addi and auipc+addi become one constant at rename, so a jalr or load after them does not wait; two neighbouring stores share an address operation | part |
 | Move and zero elimination, stack-pointer tracking | moves and zeroing, integer, FP and vector; constants, nops, direct jumps and a `vsetvli` that keeps the length also finish at rename | part |
 | 320 integer + 288 FP registers | 512, shared by both | part |
 | 6 ALU, 2 branch | 6 ALU on the big core, 4 on the other two, in pairs that share a queue; 2 of them branch | done |
@@ -23,7 +23,7 @@ Status: **done**, **part** (exists, smaller or simpler than the target), **todo*
 
 | Target | Now | Status |
 |---|---|---|
-| 3 load + 1 store address | 3 load (2 on the other two cores) + 1 store address, 2 store data | done |
+| 3 load + 1 store address | 3 load (2 on the other two cores) + 1 store address (for one store or two neighbours), 2 store data; up to 2 stores written at once | done |
 | 64-entry load queue, 48-entry store queue | 128 and 64, already larger; kept | done |
 | Store-set prediction, zero-cycle forwarding | PC-indexed store distance with confidence, normal forwarding | part |
 | 48 KB L0-D, 192 KB L1.5-D, 64 KB L1-I | 32 KB L1D, 32 KB L1I | part |
@@ -556,6 +556,50 @@ over nine memory latencies). In a Linux boot, up to the same line on the console
 sent the wrong way from 138,295 to 69,898. It costs about 17 Kbit, 1.6% of the branch target buffer and direction tables (counted from the
 sizes, not from a layout).
 
+**Pairs of stores.** Whenever the store queue was full, the cache was already being written in nearly every cycle, one store at a time
+(83% of those cycles in a Linux boot, all of them in `statemate`), and only one store address can be computed in a cycle. Now two stores
+get through:
+
+- Two committed stores that follow each other are written at once if they fit into 16 bytes of one line. The port is that wide for
+  vectors.
+- Two neighbouring stores of one size, from one base register to places next to each other, share one address operation: one entry in the
+  memory scheduler, one address, one TLB lookup, one search of the load queue. Decode finds them (`stpair_t`). Each keeps its place in the
+  reorder buffer, its queue entry and its data operation, so commit, interrupts and forwarding are as before. If anything about the pair
+  faults, or it spans two pages that are not both cached memory, the two are done again one by one, and a fault is found at the right
+  store.
+
+Stores that leave the queue earlier upset the predictor that decides which loads wait for the address of an older store (`mem_dep_pred`).
+Three rules changed in it, without more storage:
+
+- A wait counts as right if the awaited address was the load's. It used to count as needless when the store had left the queue by the time
+  the load looked. Merged writes alone had made `slre` 7.7% slower that way.
+- A needless wait lowers the count only in one cycle of 16, and a load waits until the count is 0. `nettle-sha256` collides in one block
+  of data and not in the next, and 16 needless waits in between had wiped out what was learnt, every time.
+- A load that collides with a store now nearer and now further away waits for the nearest of them and all before it, no longer for every
+  store.
+
+| Step, each on top of the one before | Cycles, 25 programs |
+|---|---|
+| Two stores in one write | -0.07% |
+| Waits judged by the address | -0.38% |
+| Pairs | -1.15% |
+| Longer memory, nearest store | -1.90% |
+
+These are geometric means against the core with the new branch target buffer, over the programs that such changes can reach; over 35 it is
+1.38%. `slre` takes 15.5% fewer cycles (loads that ran too early: 1,447 to 38), `picojpeg` 6.6%, `sglib-combined` 6.2%, the triad 5.6%,
+`wikisort` 4.2%, matrix multiplication (`matmult-int`) 2.5%, CoreMark 2.3%. None of the 35 takes more than 0.1% longer. What it does not
+reach is `statemate`: it now loses 54% of its slots to the one store address in a cycle (43% before, and 13% to a full store queue),
+because only 2.4% of its stores have a neighbour from the same base register. In nine programs, allowing two sizes or a gap inside 16
+bytes would add at most 4.4% of the stores.
+
+Over the 37 programs of `make -C cdawg cycles` the big core takes 1.60% fewer cycles than the day before, the mid-size core 0.99% and the
+small one 0.59%; over the 21 of Embench it is 2.42%, 1.70% and 0.92%. The mid-size core takes 1.4% more for the triad, and why is not
+known.
+
+**Pairs of loads were not built.** They would save load pipe slots, scheduler entries and load queue entries, and none of these is short.
+With four load pipes instead of three, 35 programs take 0.12% fewer cycles, with six 0.26% more, and with a load queue of twice the size
+0.27% fewer. A pair would also need a second register to write in each load pipe.
+
 **Two bugs in taking interrupts,** both older than this work, both found by the directed test for the pairs and the one that followed from
 it (`tb/stpair.c`, `tb/irqloop.c`). Neither the architecture tests nor the Linux boots had shown them.
 
@@ -579,14 +623,14 @@ at once, predictor tables a quarter of the big core's, and two taken branches a 
 
 | Cycles, timed part | Big | Mid | Small |
 |---|---|---|---|
-| CoreMark | 127,298 | 146,686 | 172,555 |
-| Sort | 179,592 | 188,453 | 196,795 |
-| Tree search | 154,500 | 150,160 | 161,609 |
+| CoreMark | 125,647 | 145,874 | 172,272 |
+| Sort | 178,419 | 187,985 | 194,756 |
+| Tree search | 154,492 | 150,150 | 161,598 |
 | Interpreter | 30,185 | 33,793 | 47,854 |
-| Sieve | 80,065 | 90,110 | 103,271 |
-| Matrix multiply | 23,938 | 25,696 | 35,152 |
-| String scan | 157,953 | 227,763 | 258,128 |
-| Integer chains | 73,623 | 74,689 | 75,908 |
+| Sieve | 79,827 | 89,875 | 103,248 |
+| Matrix multiply | 23,952 | 25,699 | 35,152 |
+| String scan | 157,676 | 228,149 | 257,947 |
+| Integer chains | 73,609 | 74,685 | 75,909 |
 
 Area, energy and clock speed have not been measured for any of them. All 16 programs on the three cores:
 [docs/baseline.md](docs/baseline.md).
@@ -699,6 +743,8 @@ before); the mid-size core alone was not measured on it. Linux has not been boot
       the small core (56,910,359 and 63,761,560 cycles with the boot and CoreMark), and CoreMark's results are correct, in 119 ms and 143 ms.
       That is not to be compared with the 106 and 135 ms above, which an earlier kernel gave; the core before these changes has not been
       run on this one. Without Linux, built with the same options, CoreMark takes 10.7% and 12.5% fewer cycles than before them.
+      Run again on 2026-12-27, after the fifth branch, the interrupt fixes and the pairs of stores, with the same kernel and programs: all
+      10 tests pass on the big and the small core (53,072,005 and 60,946,341 cycles), and CoreMark's results are correct, in 84 ms and 119 ms.
 - [x] Linux on four small cores: all four come online, 36,520,851 cycles to log in and run a command, 212,949,644 instructions
       checked (25 minutes to simulate with four threads). The kernel is
       now built for several cores, which makes it longer to boot on one: big 28,704,616 cycles, small 32,456,740. With the earlier kernel the
@@ -739,7 +785,7 @@ Slots are dispatch slots lost, from `+stats` on the big core at latency 100, ove
 fix could recover, not a forecast. Those not dated 2026-12-26 were counted before the changes under "Wider after all".
 
 - [x] Fetch lines for stores early (2026-12-25, see "Wider, and what was built instead"). The triad lost 52% of slots to a full
-      store queue and now loses 16%. Merging neighbouring stores is not done.
+      store queue and then lost 16%. Neighbouring stores are written together since 2026-12-27.
 - [x] Study each branch: which ones mispredict, and how long each takes to resolve (2026-12-26). The interpreter's were indirect jumps, and
       are gone. For the rest there is no cheap gain left. Of the mispredictions in sort none is a short forward branch, in string scan
       26% are, in CoreMark and the tokenizer 2%, so turning those into conditional instructions is not worth building. A model of the
@@ -768,15 +814,18 @@ fix could recover, not a forecast. Those not dated 2026-12-26 were counted befor
       way where 64 could be, and the ROB is full in 55% to 64% of slots (2026-12-26). It is the data-dependent prefetcher of the
       table at the top and needs its constant-time switch.
 - [x] Let the two ALUs of a pair choose at the same time (2026-12-26, see "Wider after all").
-- [ ] Do two neighbouring loads, or stores, as one access. Of the pairs that could be fused, only these promise much (2026-12-26). Fusing
-      every pair would save 7.0% of the retired instructions in the 43 programs, 4.8% in CoreMark and 9.8% in 21 programs of Embench. What
-      the pairs cost was measured without building anything: a copy of the instruction that fusing would save was put before each pair. In 20 Embench
-      programs, against the mean of four code placements, the copies cost 3.0% for loads and stores (standard error 1.3; 8.2% in the seven
-      programs where fusing them would save 2% of the instructions or more), 0.6% (0.8) for pairs that write one register, and nothing for an
-      ALU operation with its branch (-0.9%, 0.7). A nop for each pair, which takes only a place in rename and in the ROB, costs 0.9%
-      (0.8), so sharing a ROB entry is not where the gain is. An entry of the store queue holds 16 bytes and a load pipe returns 16
-      already; a second scalar register to write is missing.
+- [x] Do two neighbouring stores as one access (2026-12-27, see "What other people's programs showed", which also says why loads are not).
+      Of the pairs that could be fused, only loads and stores promised much (2026-12-26). Fusing every pair would save 7.0% of the retired
+      instructions in the 43 programs, 4.8% in CoreMark and 9.8% in 21 programs of Embench. What the pairs cost was measured without
+      building anything: a copy of the instruction that fusing would save was put before each pair. In 20 Embench programs, against the
+      mean of four code placements, the copies cost 3.0% for loads and stores (standard error 1.3; 8.2% in the seven programs where fusing
+      them would save 2% of the instructions or more), 0.6% (0.8) for pairs that write one register, and nothing for an ALU operation with
+      its branch (-0.9%, 0.7). A nop for each pair, which takes only a place in rename and in the ROB, costs 0.9% (0.8), so sharing a ROB
+      entry is not where the gain is.
 - [x] Five taken branches in one 32-byte block (2026-12-27, see "What other people's programs showed").
+- [ ] Compute two store addresses in a cycle. `statemate` loses 54% of its slots to the one there is (60,780 stores in 62,504 cycles), and
+      pairs do not help it, because its stores go to scattered places. It needs a second search of the load queue. What it would gain
+      has not been measured (2026-12-27).
 - [ ] `vsetvli rd, rs1` takes two ALU operations, and the vector code behind it waits for the length. Predicting that the length is the
       longest one would free both (2026-12-26: fp32 decode as plain vector code loses 35% of slots to a full integer scheduler).
 - [ ] Find out why a store queue of 32 entries is slower on the triad than one of 16 or 64 (mid-size core at 4 wide: 562,836 cycles
@@ -795,8 +844,8 @@ schedulers and simple memory renaming. (8 wide and a sixth ALU stood here for a 
 ## Order of work
 
 1. Done: boot Linux. (Address translation, PMP, a PLIC model and the privileged tests are done.)
-2. The rest of "Still to build: performance". More fusion (pairs of loads or of stores; the other kinds promise under 1%). (Move elimination,
-   load-address fusion, two taken branches per cycle, the AI table's first items, everything under "Wider, and what was built
+2. The rest of "Still to build: performance". (Move elimination, load-address fusion, pairs of stores,
+   two taken branches per cycle, the AI table's first items, everything under "Wider, and what was built
    instead" and "Wider after all", and the branch study are done; a micro-op cache waits for a program that needs it.)
 3. Vector: strided and indexed memory at speed, divide and square root. (The rest runs in two 128-bit out-of-order pipes.)
 4. (Done: the hypervisor, pointer masking, state enables and counter overflow.)

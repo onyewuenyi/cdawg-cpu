@@ -27,9 +27,6 @@ module cdawg_top import ooo_pkg::*; (
   output logic [NC-1:0] tr_trap, tr_int,
   output logic [NC-1:0][4:0] tr_cause,
   output logic [NC-1:0][63:0] tr_tval,
-  output logic [NC-1:0] st_v,
-  output logic [NC-1:0][63:0] st_addr, st_data,
-  output logic [NC-1:0][1:0] st_size,
   output logic [NC-1:0][63:0] tr_satp, tr_vsatp, tr_hgatp,
   output logic [NC-1:0][1:0] tr_prv, tr_dprv,
   output logic [NC-1:0] tr_virt, tr_dvirt,
@@ -42,7 +39,7 @@ module cdawg_top import ooo_pkg::*; (
   output logic [NC-1:0][63:0] tr_vsa, tr_vsd,
   output logic [NC-1:0][1:0] tr_vss,
   // writes of the data caches (memw_t)
-  output logic [NC-1:0] mw_v, mw_ns, mw_z, mw_x, mw_pv,
+  output logic [NC-1:0] mw_v, mw_ns, mw_z, mw_x, mw_two, mw_pv,
   output logic [NC-1:0][63:0] mw_a, mw_l2, mw_pa, mw_pd,
   output logic [NC-1:0][127:0] mw_d,
   output logic [NC-1:0][15:0] mw_bm,
@@ -81,7 +78,6 @@ module cdawg_top import ooo_pkg::*; (
     .io_v(c_iov[c]), .io_we(c_iowe[c]), .io_addr(c_ioa[c]), .io_wd(c_iod[c]), .io_size(c_ios[c]), .io_ack(c_ioack[c]), .io_rd, \
     .tr_v(tr_v[c][(W)-1:0]), .tr_rdv(tr_rdv[c][(W)-1:0]), .tr_sync(tr_sync[c][(W)-1:0]), .tr_pc(tr_pc[c][(W)-1:0]), .tr_wd(tr_wd[c][(W)-1:0]), .tr_instr(tr_instr[c][(W)-1:0]), .tr_rd(tr_rd[c][(W)-1:0]), \
     .tr_trap(tr_trap[c]), .tr_int(tr_int[c]), .tr_cause(tr_cause[c]), .tr_tval(tr_tval[c]), \
-    .st_v(st_v[c]), .st_addr(st_addr[c]), .st_data(st_data[c]), .st_size(st_size[c]), \
     .tr_satp(tr_satp[c]), .tr_vsatp(tr_vsatp[c]), .tr_hgatp(tr_hgatp[c]), .tr_prv(tr_prv[c]), .tr_dprv(tr_dprv[c]), .tr_virt(tr_virt[c]), .tr_dvirt(tr_dvirt[c]), .tr_dpmm(tr_dpmm[c]), \
     .tr_vs(tr_vs[c][(W)-1:0]), .tr_vsl(tr_vsl[c][(W)-1:0]), .tr_vsp(tr_vsp[c][(W)-1:0]), .tr_vsq(tr_vsq[c][(W)-1:0]), .tr_vsm(tr_vsm[c][(W)-1:0]), .tr_vst(tr_vst[c]), .tr_vsa(tr_vsa[c]), .tr_vsd(tr_vsd[c]), .tr_vss(tr_vss[c]), \
     .mw(mw[c]), .td_n(td_n[c]), .td_why(td_why[c]), .td_el(td_el[c]), .td_c(td_c[c]), .ev(ev[16*c +: 16])
@@ -109,7 +105,7 @@ module cdawg_top import ooo_pkg::*; (
 `endif
 `undef CORE_PORTS
   for (genvar c = 0; c < NC; c++) begin : w
-    assign {mw_v[c], mw_ns[c], mw_z[c], mw_x[c], mw_a[c]} = {mw[c].v, mw[c].ns, mw[c].z, mw[c].x, mw[c].a};
+    assign {mw_v[c], mw_ns[c], mw_z[c], mw_x[c], mw_two[c], mw_a[c]} = {mw[c].v, mw[c].ns, mw[c].z, mw[c].x, mw[c].two, mw[c].a};
     assign mw_l2[c] = {mw[c].l2, 6'b0}; assign mw_d[c] = mw[c].d; assign mw_bm[c] = mw[c].bm; assign mw_pv[c] = mw[c].pv; assign mw_pa[c] = mw[c].pa; assign mw_pd[c] = mw[c].pd;
   end
   l2 l2(.*, .ev_miss(ev[16*NC]), .ev_pf(ev[16*NC+1]));

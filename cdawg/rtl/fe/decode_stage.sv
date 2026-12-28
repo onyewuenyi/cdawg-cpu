@@ -11,6 +11,7 @@ module decode_stage import ooo_pkg::*; (
   input  logic [6:0]      vstart,
   input  logic            dot_en, vund,
   input  logic            vser,                // run the oldest vector instruction serially
+  input  logic            solo,                // no pairs of stores: one that faulted is done again one by one
   input  logic            ren_go,              // rename takes the group
   output logic [DW-1:0]   dqv,
   output uop_t [DW-1:0]   dq,
@@ -76,13 +77,30 @@ module decode_stage import ooo_pkg::*; (
     if (rst) begin csub <= 0; dvt <= 9'h100; end
     else if (flush) begin csub <= 0; dvt <= vt_rec; end
     else if (dec_go) begin csub <= csub_n; dvt <= dvt_n; end
+  // two neighbouring stores of one size from one base register, to places next to each other, are a pair (stpair_t)
+  uop_t [DW-1:0]  cp;
+  always_comb begin
+    logic nd2;                                 // this one is the second of a pair
+    cp = cu; nd2 = 0;
+    for (int q = 0; q < DW - 1; q++) begin
+      logic [31:0] d;
+      d = cu[q+1].imm - cu[q].imm;
+      nd2 = !nd2 && !solo && cuv[q] && cuv[q+1] && cu[q].fu == FU_ST && cu[q+1].fu == FU_ST && !cu[q].isv && !cu[q+1].isv
+            && cu[q].rs1 == cu[q+1].rs1 && cu[q].msize == cu[q+1].msize && (d[31] ? -d : d) == 32'd1 << cu[q].msize;
+      if (nd2) begin
+        cp[q].pr = d[31] ? SP_DN : SP_UP; cp[q+1].pr = SP_2ND;
+        if (d[31]) cp[q].imm = cu[q+1].imm;    // the lower address is computed
+      end
+    end
+  end
   need_t          nd;
   always_comb begin
     logic [DWL:0] n;                           // that do not end a group of the reorder buffer
     nd = '0; n = (DWL+1)'((1 << GSL) - 1);
     for (int i = 0; i < DW; i++) if (cuv[i]) begin
       if (ender(cu[i])) nd.gr += 1; else n += 1;
-      nd.br += DWL'(cu[i].fu == FU_BR); nd.ld += DWL'(cu[i].fu == FU_LD); nd.st += DWL'(cu[i].fu == FU_ST); nd.me += DWL'(cu[i].fu inside {FU_LD, FU_ST});
+      nd.br += DWL'(cu[i].fu == FU_BR); nd.ld += DWL'(cu[i].fu == FU_LD); nd.st += DWL'(cu[i].fu == FU_ST);
+      nd.me += DWL'(cp[i].fu inside {FU_LD, FU_ST} && cp[i].pr != SP_2ND);
       nd.in += DWL'(cu[i].fu inside {FU_ALU, FU_BR, FU_MUL, FU_DIV}); nd.fp += DWL'(cu[i].fu inside {FU_FP, FU_FDIV}); nd.ve += DWL'(cu[i].fu == FU_V);
       nd.xr += DWL'(cu[i].rdv && !isvr(cu[i].rd)); nd.vr += DWL'(cu[i].rdv && isvr(cu[i].rd));
     end
@@ -90,5 +108,5 @@ module decode_stage import ooo_pkg::*; (
   end
   always_ff @(posedge clk)
     if (rst || flush) dqv <= '0;
-    else if (dec_go) begin dqv <= cuv; dq <= cu; need <= nd; end
+    else if (dec_go) begin dqv <= cuv; dq <= cp; need <= nd; end
 endmodule

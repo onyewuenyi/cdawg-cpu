@@ -78,5 +78,7 @@ Each has its own folder, such as `build-gated-check`. There is no synthesis or p
   entry has to be counted there, or a queue overflows. Assertions in `CHECK=1` builds compare the counts with what is taken.
 - An interrupt can be taken in front of an instruction that is done. One that changes something outside the core, or the core's only copy of
   something, before it commits has to be in `hfx` (`core`), and must not start in the cycle of `irq_take`. `tb/irqloop.c` tests it.
+- The second of a pair of stores (`stpair_t`) has no address operation of its own: whatever a store gets from it, such as an address or
+  "done", has to be given to both.
 - Two names can share a vector register after a move. Anything that writes vector registers in place has to wait for `vn_ok`.
 - A trial tells about the core it ran on: a third load pipe made fp32 decode 28% slower, and 10% faster once the prefetcher was right.

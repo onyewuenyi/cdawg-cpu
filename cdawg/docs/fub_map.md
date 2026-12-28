@@ -8,7 +8,7 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `icache` | instruction cache, 32 KiB |
 | | `btb`, `tage_mp`, `ittage`, `two_taken_pred` | branch targets; direction; indirect targets; second taken branch per cycle |
 | | `fetch_align`, `ibuf` | finds instructions in fetched blocks; instruction buffer |
-| | `decode_stage` | decodes a group, splits vector instructions into 128-bit operations, counts what each group needs |
+| | `decode_stage` | decodes a group, splits vector instructions into 128-bit operations, finds pairs of stores, counts what each group needs |
 | | `decoder`, `vdec`, `rvcexp`, `fp_illegal` | scalar decode; vector decode; compressed instructions; legality of FP instructions. Use Wally's `decompress` and `fctrl` |
 | `ooo` | `core` | connects the clusters; pipeline registers, wake-up, vector bypass, serial unit, commit |
 | | `rename` | rename maps, free lists, branch checkpoints (returned when their branches have executed); moves (vector registers too), constants and instructions without a result finish here |
@@ -24,7 +24,7 @@ One folder per cluster, one file per block; the module has the file's name. Path
 | | `valu`, `vmuls`, `vdot4`, `vperm`, `vmerge`, `vcrypto` | its parts: integer, multiply, dot product, permute and reduce, masking, crypto (Wally's `src/ieu/aes`) |
 | | `vfred` | floating-point sums |
 | | `vec`, `vfest` | serial engine for uncommon vector instructions; also holds the vector registers and vector CSRs |
-| `mem` | `lsu` | load and store pipes, load and store queues, miss registers, atomics, uncached accesses; early lines for stores; vector loads that wait for their old destination |
+| `mem` | `lsu` | load and store pipes, load and store queues, miss registers, atomics, uncached accesses; early lines for stores; vector loads that wait for their old destination; pairs of stores, and two stores in one write |
 | | `dcache` | L1 data cache, 32 KiB, with write permission per line and an ordered queue for write-backs and answers to L2 |
 | | `mem_dep_pred`, `stride_prefetch` | loads that must wait for a store; prefetcher that learns how far each load moves |
 | | `tlb`, `ptw` | first-level TLB; page walker with the second-level TLB |
